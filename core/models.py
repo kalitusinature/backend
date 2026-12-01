@@ -539,6 +539,125 @@ class PaymentReceipt(models.Model):
         return self.number
 
 
+class SalesDocument(models.Model):
+    class Category(models.TextChoices):
+        MENU = "menu", "Menu"
+        COTTAGE = "cottage", "Cottage"
+
+    class DocumentType(models.TextChoices):
+        INVOICE = "invoice", "Invoice"
+        RECEIPT = "receipt", "Receipt"
+
+    number = models.CharField(max_length=32, unique=True, editable=False)
+    category = models.CharField(max_length=12, choices=Category.choices, db_index=True)
+    document_type = models.CharField(
+        max_length=12, choices=DocumentType.choices, default=DocumentType.INVOICE
+    )
+    customer_name = models.CharField(max_length=120, blank=True)
+    customer_email = models.EmailField(blank=True)
+    customer_phone = models.CharField(max_length=40, blank=True)
+    service = models.CharField(max_length=160, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    document_date = models.DateField()
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    payment_method = models.CharField(max_length=24, choices=Payment.Method.choices)
+    amount_paid_ugx = models.PositiveIntegerField(default=0)
+    total_ugx = models.PositiveIntegerField(default=0)
+    lodge = models.ForeignKey(
+        Lodge,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_documents",
+    )
+    reservation = models.ForeignKey(
+        LodgeReservation,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_documents",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=("category", "-created_at")),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount_paid_ugx__lte=models.F("total_ugx")),
+                name="sales_document_paid_not_over_total",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(start_date__isnull=True, end_date__isnull=True)
+                    | models.Q(
+                        start_date__isnull=False,
+                        end_date__gt=models.F("start_date"),
+                    )
+                ),
+                name="sales_document_stay_dates_valid",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            prefix = "MNU" if self.category == self.Category.MENU else "COT"
+            self.number = f"{prefix}-{self.document_date:%Y%m%d}-{uuid.uuid4().hex[:8].upper()}"
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.number
+
+
+class SalesDocumentLine(models.Model):
+    document = models.ForeignKey(
+        SalesDocument, on_delete=models.CASCADE, related_name="items"
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_document_lines",
+    )
+    description = models.CharField(max_length=160)
+    quantity = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(999)]
+    )
+    unit_cost_ugx = models.PositiveIntegerField()
+    line_total_ugx = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1, quantity__lte=999),
+                name="sales_document_line_quantity_1_to_999",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    line_total_ugx=models.F("quantity") * models.F("unit_cost_ugx")
+                ),
+                name="sales_document_line_total_matches_quantity",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.line_total_ugx = self.quantity * self.unit_cost_ugx
+        super().save(*args, **kwargs)
+
+
 class StaffProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,

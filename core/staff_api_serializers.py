@@ -21,6 +21,8 @@ from .models import (
     OrderItem,
     Payment,
     Product,
+    SalesDocument,
+    SalesDocumentLine,
 )
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 
@@ -547,6 +549,182 @@ class StaffOrderItemSerializer(serializers.ModelSerializer):
             "quantity",
             "line_total_ugx",
         )
+
+
+class StaffSalesDocumentLineInputSerializer(serializers.Serializer):
+    description = serializers.CharField(max_length=160)
+    quantity = serializers.IntegerField(min_value=1, max_value=999)
+    unit_cost_ugx = serializers.IntegerField(min_value=0, max_value=2_147_483_647)
+    product_id = serializers.PrimaryKeyRelatedField(
+        source="product",
+        queryset=Product.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+
+class StaffSalesDocumentCreateSerializer(serializers.Serializer):
+    document_type = serializers.ChoiceField(choices=SalesDocument.DocumentType.choices)
+    customer_name = serializers.CharField(
+        max_length=120, required=False, allow_blank=True, default=""
+    )
+    customer_email = serializers.EmailField(required=False, allow_blank=True, default="")
+    customer_phone = serializers.CharField(
+        max_length=40, required=False, allow_blank=True, default=""
+    )
+    service = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    location = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    document_date = serializers.DateField()
+    start_date = serializers.DateField(required=False, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    payment_method = serializers.ChoiceField(choices=Payment.Method.choices)
+    amount_paid_ugx = serializers.IntegerField(
+        min_value=0, max_value=2_147_483_647, required=False, default=0
+    )
+    lodge_id = serializers.PrimaryKeyRelatedField(
+        source="lodge",
+        queryset=Lodge.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    reservation_id = serializers.PrimaryKeyRelatedField(
+        source="reservation",
+        queryset=LodgeReservation.objects.select_related("lodge").all(),
+        required=False,
+        allow_null=True,
+    )
+    items = StaffSalesDocumentLineInputSerializer(many=True, allow_empty=False)
+
+    def validate(self, attrs):
+        category = self.context["category"]
+        reservation = attrs.get("reservation")
+        lodge = attrs.get("lodge")
+        start_date = attrs.get("start_date")
+        end_date = attrs.get("end_date")
+        errors = {}
+
+        if category == SalesDocument.Category.MENU:
+            if reservation or lodge or start_date or end_date:
+                errors["category"] = "Menu documents cannot include cottage booking details."
+            if any(item.get("product") and not item["product"].is_available for item in attrs["items"]):
+                errors["items"] = "Unavailable menu products cannot be added to a new document."
+        else:
+            if reservation:
+                if lodge and lodge.pk != reservation.lodge_id:
+                    errors["lodge_id"] = "The selected cottage does not match the reservation."
+                attrs["lodge"] = reservation.lodge
+                attrs["customer_name"] = reservation.guest_name
+                attrs["customer_email"] = reservation.email
+                attrs["customer_phone"] = reservation.phone
+                attrs["service"] = reservation.lodge.name
+                attrs["document_date"] = reservation.check_in
+                attrs["start_date"] = reservation.check_in
+                attrs["end_date"] = reservation.check_out
+            elif not lodge or not start_date or not end_date:
+                errors["reservation_id"] = (
+                    "Choose a reservation or provide a cottage, check-in, and check-out date."
+                )
+            elif end_date <= start_date:
+                errors["end_date"] = "Check-out must be after check-in."
+
+        total = sum(
+            item["quantity"] * item["unit_cost_ugx"] for item in attrs["items"]
+        )
+        if total > 2_147_483_647:
+            errors["items"] = "The document total is too large."
+        if attrs["amount_paid_ugx"] > total:
+            errors["amount_paid_ugx"] = "Amount paid cannot exceed the document total."
+        if (
+            attrs["document_type"] == SalesDocument.DocumentType.RECEIPT
+            and attrs["amount_paid_ugx"] < 1
+        ):
+            errors["amount_paid_ugx"] = "A receipt requires an amount paid greater than zero."
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+    def create(self, validated_data):
+        items = validated_data.pop("items")
+        total = sum(
+            item["quantity"] * item["unit_cost_ugx"] for item in items
+        )
+        document = SalesDocument.objects.create(
+            **validated_data,
+            category=self.context["category"],
+            total_ugx=total,
+            created_by=self.context["request"].user,
+        )
+        SalesDocumentLine.objects.bulk_create(
+            [
+                SalesDocumentLine(
+                    document=document,
+                    product=item.get("product"),
+                    description=item["description"],
+                    quantity=item["quantity"],
+                    unit_cost_ugx=item["unit_cost_ugx"],
+                    line_total_ugx=item["quantity"] * item["unit_cost_ugx"],
+                )
+                for item in items
+            ]
+        )
+        return document
+
+
+class StaffSalesDocumentLineSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SalesDocumentLine
+        fields = (
+            "id",
+            "product_id",
+            "description",
+            "quantity",
+            "unit_cost_ugx",
+            "line_total_ugx",
+        )
+
+
+class StaffSalesDocumentSerializer(serializers.ModelSerializer):
+    items = StaffSalesDocumentLineSerializer(many=True, read_only=True)
+    lodge_name = serializers.CharField(source="lodge.name", read_only=True, default="")
+    reservation_reference = serializers.CharField(
+        source="reservation.reference", read_only=True, default=""
+    )
+    balance_ugx = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SalesDocument
+        fields = (
+            "id",
+            "number",
+            "category",
+            "document_type",
+            "customer_name",
+            "customer_email",
+            "customer_phone",
+            "service",
+            "location",
+            "document_date",
+            "start_date",
+            "end_date",
+            "note",
+            "payment_method",
+            "amount_paid_ugx",
+            "total_ugx",
+            "balance_ugx",
+            "lodge",
+            "lodge_name",
+            "reservation",
+            "reservation_reference",
+            "created_at",
+            "items",
+        )
+        read_only_fields = fields
+
+    def get_balance_ugx(self, document):
+        return max(document.total_ugx - document.amount_paid_ugx, 0)
 
 
 class StaffOrderSerializer(serializers.ModelSerializer):

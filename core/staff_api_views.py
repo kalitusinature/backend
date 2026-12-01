@@ -29,6 +29,7 @@ from .models import (
     LodgeReservation,
     Order,
     Product,
+    SalesDocument,
     StaffProfile,
     StaffPushSubscription,
 )
@@ -63,6 +64,8 @@ from .staff_api_serializers import (
     StaffReservationCreateSerializer,
     StaffReservationSerializer,
     StaffReservationUpdateSerializer,
+    StaffSalesDocumentCreateSerializer,
+    StaffSalesDocumentSerializer,
     StaffStatusSerializer,
     StaffUserSerializer,
 )
@@ -574,6 +577,52 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
 class StaffProductListCreate(StaffApiMixin, generics.ListCreateAPIView):
     queryset = Product.objects.select_related("category")
     serializer_class = StaffProductSerializer
+
+
+class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
+    category = None
+
+    def get(self, request):
+        queryset = SalesDocument.objects.filter(category=self.category).select_related(
+            "lodge", "reservation"
+        ).prefetch_related("items")
+        query = request.query_params.get("q", "").strip()
+        if query:
+            queryset = queryset.filter(
+                Q(number__icontains=query)
+                | Q(customer_name__icontains=query)
+                | Q(customer_phone__icontains=query)
+                | Q(service__icontains=query)
+                | Q(lodge__name__icontains=query)
+                | Q(reservation__reference__icontains=query)
+            )
+        document_type = request.query_params.get("document_type", "")
+        if document_type:
+            if document_type not in SalesDocument.DocumentType.values:
+                raise ValidationError({"document_type": "Unknown document type."})
+            queryset = queryset.filter(document_type=document_type)
+        paginator = PageNumberPagination()
+        paginator.page_size = 20
+        paginator.page_size_query_param = "page_size"
+        paginator.max_page_size = 100
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        data = StaffSalesDocumentSerializer(page, many=True).data
+        return paginator.get_paginated_response(data)
+
+    @transaction.atomic
+    def post(self, request):
+        if self.category not in SalesDocument.Category.values:
+            raise ValidationError({"category": "Unknown document category."})
+        serializer = StaffSalesDocumentCreateSerializer(
+            data=request.data,
+            context={"request": request, "category": self.category},
+        )
+        serializer.is_valid(raise_exception=True)
+        document = serializer.save()
+        return Response(
+            StaffSalesDocumentSerializer(document).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateAPIView):

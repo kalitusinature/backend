@@ -46,6 +46,7 @@ from .staff_api_views import (
     StaffReservationList,
     StaffReservationCalendar,
     StaffReservationUpdate,
+    StaffSalesDocumentListCreate,
     StaffPushSubscriptionView,
     StaffPushVapidPublicKey,
     StaffPasswordResetConfirm,
@@ -204,6 +205,16 @@ urlpatterns = [
         "staff/payment-receipts/",
         StaffPaymentReceiptList.as_view(),
         name="staff_api_payment_receipts",
+    ),
+    path(
+        "staff/invoices/menu/",
+        StaffSalesDocumentListCreate.as_view(category="menu"),
+        name="staff_api_menu_invoices",
+    ),
+    path(
+        "staff/invoices/cottages/",
+        StaffSalesDocumentListCreate.as_view(category="cottage"),
+        name="staff_api_cottage_invoices",
     ),
     path(
         "staff/payment-receipts/<int:pk>/download/",

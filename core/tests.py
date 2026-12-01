@@ -33,6 +33,8 @@ from .models import (
     Payment,
     PaymentReceipt,
     Product,
+    SalesDocument,
+    SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
     SupportTicket,
@@ -3051,6 +3053,150 @@ class StaffApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.client.delete(f"/api/v1/staff/lodge-blockouts/{blockout_id}/")
+
+
+class StaffSalesDocumentApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.staff = get_user_model().objects.create_user(
+            username="sales-admin",
+            password="staff-password",
+            is_staff=True,
+        )
+        self.category = Category.objects.create(name="Sales drinks")
+        self.product = Product.objects.create(
+            name="Soda bottle",
+            category=self.category,
+            price_ugx=20000,
+        )
+        self.lodge = Lodge.objects.create(name="Lake Cottage")
+
+    def login_as_staff(self):
+        self.client.force_authenticate(user=self.staff)
+
+    def payload(self, **overrides):
+        data = {
+            "document_type": "invoice",
+            "customer_name": "A Guest",
+            "customer_email": "guest@example.com",
+            "customer_phone": "+256700000010",
+            "service": "Walk-in sale",
+            "location": "Fort Portal",
+            "document_date": date.today().isoformat(),
+            "payment_method": "cash",
+            "amount_paid_ugx": 0,
+            "items": [
+                {
+                    "product_id": self.product.id,
+                    "description": "Soda bottle",
+                    "quantity": 2,
+                    "unit_cost_ugx": 20000,
+                }
+            ],
+        }
+        data.update(overrides)
+        return data
+
+    def test_staff_can_create_and_list_menu_invoice_with_calculated_line_totals(self):
+        self.login_as_staff()
+
+        created = self.client.post(
+            "/api/v1/staff/invoices/menu/", self.payload(), format="json"
+        )
+
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["category"], SalesDocument.Category.MENU)
+        self.assertEqual(created.data["total_ugx"], 40000)
+        self.assertEqual(created.data["items"][0]["line_total_ugx"], 40000)
+        self.assertEqual(created.data["items"][0]["quantity"], 2)
+        self.assertEqual(created.data["items"][0]["unit_cost_ugx"], 20000)
+
+        listed = self.client.get("/api/v1/staff/invoices/menu/")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.data["count"], 1)
+        self.assertEqual(listed.data["results"][0]["number"], created.data["number"])
+
+    def test_cottage_ledger_records_manual_and_reservation_documents_separately(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            email="stay@example.com",
+            phone="+256700000020",
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            total_due_ugx=120000,
+        )
+
+        reserved = self.client.post(
+            "/api/v1/staff/invoices/cottages/",
+            self.payload(
+                reservation_id=reservation.id,
+                items=[
+                    {
+                        "description": "Lake Cottage stay",
+                        "quantity": 1,
+                        "unit_cost_ugx": 120000,
+                    }
+                ],
+            ),
+            format="json",
+        )
+        manual = self.client.post(
+            "/api/v1/staff/invoices/cottages/",
+            self.payload(
+                lodge_id=self.lodge.id,
+                start_date=check_in.isoformat(),
+                end_date=(check_in + timedelta(days=1)).isoformat(),
+                items=[
+                    {
+                        "description": "Lake Cottage night",
+                        "quantity": 1,
+                        "unit_cost_ugx": 85000,
+                    }
+                ],
+            ),
+            format="json",
+        )
+
+        self.assertEqual(reserved.status_code, 201)
+        self.assertEqual(reserved.data["customer_name"], "Reservation Guest")
+        self.assertEqual(reserved.data["document_date"], check_in.isoformat())
+        self.assertEqual(reserved.data["lodge_name"], "Lake Cottage")
+        self.assertEqual(manual.status_code, 201)
+        self.assertEqual(manual.data["total_ugx"], 85000)
+
+        cottage_ledger = self.client.get("/api/v1/staff/invoices/cottages/")
+        menu_ledger = self.client.get("/api/v1/staff/invoices/menu/")
+        self.assertEqual(cottage_ledger.data["count"], 2)
+        self.assertTrue(
+            all(item["category"] == SalesDocument.Category.COTTAGE
+                for item in cottage_ledger.data["results"])
+        )
+        self.assertEqual(menu_ledger.data["count"], 0)
+
+    def test_receipt_requires_payment_and_invoices_require_staff_access(self):
+        response = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(document_type="receipt"),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 401)
+
+        self.login_as_staff()
+        no_payment = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(document_type="receipt"),
+            format="json",
+        )
+        self.assertEqual(no_payment.status_code, 400)
+        overpaid = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(amount_paid_ugx=50000),
+            format="json",
+        )
+        self.assertEqual(overpaid.status_code, 400)
 
 
 @override_settings(
