@@ -24,12 +24,17 @@ from rest_framework.views import APIView
 
 from .models import (
     Category,
+    CustomerReview,
+    GuestCartItem,
     Lodge,
     LodgeBlockout,
+    LodgeImage,
     LodgeReservation,
     Order,
+    OrderItem,
     Product,
     SalesDocument,
+    SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
 )
@@ -46,6 +51,7 @@ from .email_notifications import (
 from .push_notifications import notify_new_reservation as notify_staff_new_reservation
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 from .staff_api_serializers import (
+    _delete_cloudinary_image,
     StaffAccountPasswordSerializer,
     StaffAccountSerializer,
     StaffCategorySerializer,
@@ -625,10 +631,40 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
         )
 
 
-class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateAPIView):
+class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Product.objects.select_related("category")
     serializer_class = StaffProductSerializer
-    http_method_names = ("get", "patch", "put", "options", "head")
+    http_method_names = ("get", "patch", "put", "delete", "options", "head")
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        linked_records = (
+            (GuestCartItem.objects.filter(product=instance), "active guest carts"),
+            (OrderItem.objects.filter(product=instance), "historical orders"),
+            (
+                SalesDocumentLine.objects.filter(product=instance),
+                "saved invoices or receipts",
+            ),
+            (CustomerReview.objects.filter(product=instance), "customer reviews"),
+        )
+        linked = [label for queryset, label in linked_records if queryset.exists()]
+        if linked:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Cannot delete this menu item while it is linked to "
+                        f"{', '.join(linked)}. Hide it instead or remove those "
+                        "references first."
+                    )
+                }
+            )
+
+        public_id = instance.image_public_id
+        instance.delete()
+        if public_id:
+            transaction.on_commit(
+                lambda public_id=public_id: _delete_cloudinary_image(public_id)
+            )
 
 
 class StaffCategoryListCreate(StaffApiMixin, generics.ListCreateAPIView):
@@ -636,10 +672,22 @@ class StaffCategoryListCreate(StaffApiMixin, generics.ListCreateAPIView):
     serializer_class = StaffCategorySerializer
 
 
-class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateAPIView):
+class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Category.objects.all()
     serializer_class = StaffCategorySerializer
-    http_method_names = ("get", "patch", "put", "options", "head")
+    http_method_names = ("get", "patch", "put", "delete", "options", "head")
+
+    def perform_destroy(self, instance):
+        if instance.products.exists():
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Cannot delete this category while it contains menu items. "
+                        "Delete or move its items first."
+                    )
+                }
+            )
+        instance.delete()
 
 
 class StaffLodgeListCreate(StaffApiMixin, generics.ListCreateAPIView):
@@ -647,10 +695,41 @@ class StaffLodgeListCreate(StaffApiMixin, generics.ListCreateAPIView):
     serializer_class = StaffLodgeSerializer
 
 
-class StaffLodgeDetail(StaffApiMixin, generics.RetrieveUpdateAPIView):
+class StaffLodgeDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Lodge.objects.prefetch_related("images").all()
     serializer_class = StaffLodgeSerializer
-    http_method_names = ("get", "patch", "put", "options", "head")
+    http_method_names = ("get", "patch", "put", "delete", "options", "head")
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        linked_records = (
+            (LodgeReservation.objects.filter(lodge=instance), "reservations"),
+            (SalesDocument.objects.filter(lodge=instance), "saved invoices or receipts"),
+            (CustomerReview.objects.filter(lodge=instance), "customer reviews"),
+        )
+        linked = [label for queryset, label in linked_records if queryset.exists()]
+        if linked:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Cannot delete this cottage while it has {', '.join(linked)}. "
+                        "Hide it instead or remove those references first."
+                    )
+                }
+            )
+
+        public_ids = {
+            image.image_public_id
+            for image in LodgeImage.objects.filter(lodge=instance)
+            if image.image_public_id
+        }
+        if instance.image_public_id:
+            public_ids.add(instance.image_public_id)
+        instance.delete()
+        for public_id in public_ids:
+            transaction.on_commit(
+                lambda public_id=public_id: _delete_cloudinary_image(public_id)
+            )
 
 
 class StaffReservationList(StaffApiMixin, generics.ListCreateAPIView):

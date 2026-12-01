@@ -2011,6 +2011,95 @@ class StaffApiTests(TestCase):
             HTTP_AUTHORIZATION=f"Token {response.data['token']}"
         )
 
+    def test_staff_can_delete_unlinked_catalog_records(self):
+        self.login_as_staff()
+
+        product_response = self.client.delete(
+            f"/api/v1/staff/products/{self.product.pk}/"
+        )
+        category_response = self.client.delete(
+            f"/api/v1/staff/categories/{self.category.pk}/"
+        )
+        lodge_response = self.client.delete(
+            f"/api/v1/staff/lodges/{self.lodge.pk}/"
+        )
+
+        self.assertEqual(product_response.status_code, 204)
+        self.assertEqual(category_response.status_code, 204)
+        self.assertEqual(lodge_response.status_code, 204)
+        self.assertFalse(Product.objects.filter(pk=self.product.pk).exists())
+        self.assertFalse(Category.objects.filter(pk=self.category.pk).exists())
+        self.assertFalse(Lodge.objects.filter(pk=self.lodge.pk).exists())
+
+    def test_staff_cannot_delete_category_with_menu_items(self):
+        self.login_as_staff()
+
+        response = self.client.delete(
+            f"/api/v1/staff/categories/{self.category.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("menu items", str(response.data["detail"]))
+        self.assertTrue(Category.objects.filter(pk=self.category.pk).exists())
+
+    def test_staff_cannot_delete_menu_item_referenced_by_order_or_invoice(self):
+        order = Order.objects.create(
+            guest_name="Guest",
+            phone="+256700000001",
+            order_type=Order.OrderType.DINE_IN,
+            location="Table 1",
+        )
+        OrderItem.objects.create(
+            order=order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=self.product.price_ugx,
+            quantity=1,
+            line_total_ugx=self.product.price_ugx,
+        )
+        document = SalesDocument.objects.create(
+            category=SalesDocument.Category.MENU,
+            document_date=date.today(),
+            payment_method=Payment.Method.CASH,
+            total_ugx=self.product.price_ugx,
+        )
+        SalesDocumentLine.objects.create(
+            document=document,
+            product=self.product,
+            description=self.product.name,
+            quantity=1,
+            unit_cost_ugx=self.product.price_ugx,
+            line_total_ugx=self.product.price_ugx,
+        )
+        self.login_as_staff()
+
+        response = self.client.delete(
+            f"/api/v1/staff/products/{self.product.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("historical orders", str(response.data["detail"]))
+        self.assertIn("saved invoices or receipts", str(response.data["detail"]))
+        self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
+
+    def test_staff_cannot_delete_cottage_with_reservation(self):
+        LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Guest",
+            phone="+256700000001",
+            check_in=date.today(),
+            check_out=date.today() + timedelta(days=1),
+        )
+        self.login_as_staff()
+
+        response = self.client.delete(
+            f"/api/v1/staff/lodges/{self.lodge.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("reservations", str(response.data["detail"]))
+        self.assertTrue(Lodge.objects.filter(pk=self.lodge.pk).exists())
+
     def test_staff_order_list_filters_by_customer_status_date_and_month(self):
         matching_order = Order.objects.create(
             guest_name="Alice Guest",
