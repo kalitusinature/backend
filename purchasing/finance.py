@@ -3,7 +3,16 @@ from io import BytesIO, StringIO
 import csv
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import (
+    DecimalField,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Subquery,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -37,9 +46,11 @@ from .models import (
     ManualFinanceTransaction,
     PayrollLine,
     PayrollPeriod,
+    PaymentAllocation,
     PurchasingItem,
     PurchasingSettings,
     SupplierInvoice,
+    SupplierCreditNote,
     SupplierPayment,
 )
 from .permissions import ACCOUNTANT, MANAGER, PURCHASING_ROLES, PurchasingRolePermission
@@ -178,12 +189,52 @@ class FinanceOverview(FinanceAPIView):
             receivable["total"] or 0
         ) - Decimal(receivable["paid"] or 0)
 
-        payable = SupplierInvoice.objects.exclude(
-            status__in=(
-                SupplierInvoice.Status.DRAFT,
-                SupplierInvoice.Status.CANCELLED,
+        allocated_payments = (
+            PaymentAllocation.objects.filter(
+                invoice_id=OuterRef("pk"),
+                payment__reversed_at__isnull=True,
             )
-        ).aggregate(total=Sum("outstanding_ugx"))
+            .order_by()
+            .values("invoice_id")
+            .annotate(total=Sum("amount_ugx"))
+            .values("total")
+        )
+        credit_notes = (
+            SupplierCreditNote.objects.filter(invoice_id=OuterRef("pk"))
+            .order_by()
+            .values("invoice_id")
+            .annotate(total=Sum("amount_ugx"))
+            .values("total")
+        )
+        money_field = DecimalField(max_digits=14, decimal_places=2)
+        payable = (
+            SupplierInvoice.objects.exclude(
+                status__in=(
+                    SupplierInvoice.Status.DRAFT,
+                    SupplierInvoice.Status.CANCELLED,
+                )
+            )
+            .annotate(
+                paid_ugx=Coalesce(
+                    Subquery(allocated_payments, output_field=money_field),
+                    Value(ZERO, output_field=money_field),
+                    output_field=money_field,
+                ),
+                credited_ugx=Coalesce(
+                    Subquery(credit_notes, output_field=money_field),
+                    Value(ZERO, output_field=money_field),
+                    output_field=money_field,
+                ),
+            )
+            .aggregate(
+                total=Sum(
+                    ExpressionWrapper(
+                        F("total_ugx") - F("paid_ugx") - F("credited_ugx"),
+                        output_field=money_field,
+                    )
+                )
+            )
+        )
         accounts_payable = Decimal(payable["total"] or 0)
 
         cash = sum(

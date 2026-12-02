@@ -10,6 +10,7 @@ from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db.models import Sum
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
@@ -24,6 +25,7 @@ from .models import (
     InventoryStockMovement,
     InventoryStockTransfer,
     JournalEntry,
+    PaymentAllocation,
     PurchaseOrder,
     PurchasingItem,
     PurchasingSettings,
@@ -34,6 +36,7 @@ from .models import (
     StockAdjustmentRecord,
     Supplier,
     SupplierInvoice,
+    SupplierPayment,
 )
 from .serializers import invoice_outstanding
 from .services import post_inventory_movement
@@ -1081,6 +1084,65 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
         self.client = APIClient()
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+
+    def test_finance_overview_returns_summary(self):
+        response = self.client.get(
+            "/api/v1/staff/purchasing/finance/overview/"
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("cards", response.data)
+        self.assertIn("chart", response.data)
+
+    def test_finance_overview_calculates_supplier_payables(self):
+        supplier = Supplier.objects.create(
+            name="Finance overview supplier",
+            created_by=self.user,
+        )
+        invoice = SupplierInvoice.objects.create(
+            supplier=supplier,
+            supplier_invoice_number="FIN-OVERVIEW-001",
+            invoice_date=date.today(),
+            total_ugx=Decimal("1000.00"),
+            status=SupplierInvoice.Status.PARTIALLY_PAID,
+        )
+        cash_account = FinanceAccount.objects.get(code="1000")
+        active_payment = SupplierPayment.objects.create(
+            supplier=supplier,
+            amount_ugx=Decimal("250.00"),
+            method=SupplierPayment.Method.CASH,
+            payment_account=cash_account,
+            recorded_by=self.user,
+        )
+        PaymentAllocation.objects.create(
+            payment=active_payment,
+            invoice=invoice,
+            amount_ugx=Decimal("250.00"),
+        )
+        reversed_payment = SupplierPayment.objects.create(
+            supplier=supplier,
+            amount_ugx=Decimal("100.00"),
+            method=SupplierPayment.Method.CASH,
+            payment_account=cash_account,
+            recorded_by=self.user,
+            reversed_at=timezone.now(),
+            reversed_by=self.user,
+        )
+        PaymentAllocation.objects.create(
+            payment=reversed_payment,
+            invoice=invoice,
+            amount_ugx=Decimal("100.00"),
+        )
+
+        response = self.client.get(
+            "/api/v1/staff/purchasing/finance/overview/"
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            Decimal(response.data["cards"]["accounts_payable"]),
+            Decimal("750.00"),
         )
 
     def test_manual_journal_transaction_is_balanced_and_reported(self):
