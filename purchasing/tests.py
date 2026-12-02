@@ -17,6 +17,9 @@ from rest_framework.test import APIClient
 from core.models import Category, Order, OrderItem, Payment, Product, SalesDocument
 from .models import (
     FinanceAccount,
+    FinanceDepartment,
+    FinanceEmployee,
+    FinanceJobPosition,
     GoodsReceipt,
     InventoryCustomerReturn,
     InventoryStockBalance,
@@ -34,6 +37,7 @@ from .models import (
     RecipeIngredient,
     RecipeVersion,
     StockAdjustmentRecord,
+    StaffManagementAuditLog,
     Supplier,
     SupplierInvoice,
     SupplierPayment,
@@ -1234,6 +1238,140 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             Decimal(trial.data["total_debit"]),
             Decimal(trial.data["total_credit"]),
         )
+
+
+class StaffManagementFoundationApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="hr-manager",
+            password="hr-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="HR Manager"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+
+    def test_staff_records_are_shared_with_payroll(self):
+        department_response = self.client.post(
+            "/api/v1/staff/purchasing/staff-management/departments/",
+            {"name": "Kitchen", "code": "KITCHEN"},
+            format="json",
+        )
+        self.assertEqual(department_response.status_code, 201, department_response.data)
+
+        position_response = self.client.post(
+            "/api/v1/staff/purchasing/staff-management/positions/",
+            {
+                "name": "Chef",
+                "department_id": department_response.data["id"],
+                "responsibilities": "Lead kitchen service.",
+            },
+            format="json",
+        )
+        self.assertEqual(position_response.status_code, 201, position_response.data)
+
+        employee_response = self.client.post(
+            "/api/v1/staff/purchasing/staff-management/employees/",
+            {
+                "first_name": "Amina",
+                "last_name": "Namara",
+                "employee_number": "KAL-EMP-001",
+                "department_id": department_response.data["id"],
+                "position_id": position_response.data["id"],
+                "employment_type": "permanent",
+                "basic_salary_ugx": "950000.00",
+                "national_id": "NIN-PRIVATE-001",
+                "bank_account_number": "123456789",
+            },
+            format="json",
+        )
+        self.assertEqual(employee_response.status_code, 201, employee_response.data)
+        employee = FinanceEmployee.objects.get(employee_number="KAL-EMP-001")
+        self.assertEqual(employee.name, "Amina Namara")
+        self.assertEqual(employee.position_id, position_response.data["id"])
+        self.assertEqual(employee.basic_salary_ugx, Decimal("950000.00"))
+
+        payroll_employees = self.client.get(
+            "/api/v1/staff/purchasing/finance/employees/"
+        )
+        self.assertEqual(payroll_employees.status_code, 200, payroll_employees.data)
+        self.assertEqual(
+            [row["id"] for row in payroll_employees.data],
+            [employee.pk],
+        )
+        staff_rows = self.client.get(
+            "/api/v1/staff/purchasing/staff-management/employees/"
+        )
+        self.assertEqual(staff_rows.status_code, 200, staff_rows.data)
+        self.assertNotIn("national_id", staff_rows.data[0])
+        self.assertNotIn("bank_account_number", staff_rows.data[0])
+        employee_detail = self.client.get(
+            f"/api/v1/staff/purchasing/staff-management/employees/{employee.pk}/"
+        )
+        self.assertEqual(employee_detail.status_code, 200, employee_detail.data)
+        self.assertEqual(employee_detail.data["national_id"], "NIN-PRIVATE-001")
+        self.assertEqual(employee_detail.data["bank_account_number"], "123456789")
+        updated_response = self.client.patch(
+            f"/api/v1/staff/purchasing/staff-management/employees/{employee.pk}/",
+            {"basic_salary_ugx": "1000000.00"},
+            format="json",
+        )
+        self.assertEqual(updated_response.status_code, 200, updated_response.data)
+        payroll_employees = self.client.get(
+            "/api/v1/staff/purchasing/finance/employees/"
+        )
+        self.assertEqual(payroll_employees.data[0]["basic_salary_ugx"], "1000000.00")
+        legacy_create = self.client.post(
+            "/api/v1/staff/purchasing/finance/employees/",
+            {"name": "Duplicate route", "employee_number": "KAL-EMP-003"},
+            format="json",
+        )
+        self.assertEqual(legacy_create.status_code, 405)
+        self.assertEqual(StaffManagementAuditLog.objects.count(), 4)
+
+    def test_non_hr_purchasing_role_cannot_read_staff_records(self):
+        user = get_user_model().objects.create_user(
+            username="purchasing-only",
+            password="purchasing-password",
+            is_staff=True,
+        )
+        user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=user).key}"
+        )
+
+        response = client.get(
+            "/api/v1/staff/purchasing/staff-management/employees/"
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_position_must_match_employee_department(self):
+        kitchen = FinanceDepartment.objects.create(name="Kitchen", code="KITCHEN")
+        reception = FinanceDepartment.objects.create(name="Reception", code="RECEPTION")
+        position = FinanceJobPosition.objects.create(
+            name="Chef",
+            department=kitchen,
+        )
+
+        response = self.client.post(
+            "/api/v1/staff/purchasing/staff-management/employees/",
+            {
+                "name": "Test Employee",
+                "employee_number": "KAL-EMP-002",
+                "department_id": reception.pk,
+                "position_id": position.pk,
+                "basic_salary_ugx": "0",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(FinanceEmployee.objects.filter(employee_number="KAL-EMP-002").exists())
 
 
 class ExternalBusinessOrderApiTests(TestCase):

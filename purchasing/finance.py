@@ -17,7 +17,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework.authentication import TokenAuthentication
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from reportlab.lib import colors
@@ -1023,6 +1023,8 @@ class FinanceLiabilities(FinanceAPIView):
 
 
 class FinancePayroll(FinanceAPIView):
+    required_roles = (*PURCHASING_ROLES, "HR Manager", "Payroll Officer")
+
     def get(self, request):
         return Response(
             [
@@ -1390,6 +1392,8 @@ class FinancePeriods(FinanceAPIView):
 
 
 class FinanceEmployees(FinanceAPIView):
+    required_roles = (*PURCHASING_ROLES, "HR Manager", "Payroll Officer")
+
     def get(self, request):
         return Response(
             [
@@ -1408,36 +1412,9 @@ class FinanceEmployees(FinanceAPIView):
         )
 
     def post(self, request):
-        name = str(request.data.get("name", "")).strip()
-        employee_number = str(request.data.get("employee_number", "")).strip()
-        if not name or not employee_number:
-            raise ValidationError({"detail": "Employee name and number are required."})
-        department_id = request.data.get("department_id")
-        department = (
-            FinanceDepartment.objects.filter(pk=department_id).first()
-            if department_id
-            else None
-        )
-        row = FinanceEmployee.objects.create(
-            name=name,
-            employee_number=employee_number,
-            phone=str(request.data.get("phone", "")).strip(),
-            email=str(request.data.get("email", "")).strip(),
-            department=department,
-            basic_salary_ugx=decimal_value(
-                request.data.get("basic_salary_ugx", "0"),
-                "basic_salary_ugx",
-            ),
-        )
-        return Response(
-            {
-                "id": row.pk,
-                "name": row.name,
-                "employee_number": row.employee_number,
-                "basic_salary_ugx": str(row.basic_salary_ugx),
-                "is_active": row.is_active,
-            },
-            status=201,
+        raise MethodNotAllowed(
+            "POST",
+            detail="Create and update employees in Staff Management.",
         )
 
 

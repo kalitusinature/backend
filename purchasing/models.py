@@ -1339,6 +1339,13 @@ class InventoryAuditLog(models.Model):
 class FinanceDepartment(models.Model):
     name = models.CharField(max_length=120, unique=True)
     code = models.CharField(max_length=32, unique=True)
+    manager = models.ForeignKey(
+        "FinanceEmployee",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="managed_departments",
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -1347,6 +1354,30 @@ class FinanceDepartment(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class FinanceJobPosition(models.Model):
+    name = models.CharField(max_length=120)
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        related_name="positions",
+    )
+    responsibilities = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["department__name", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("department", "name"),
+                name="unique_finance_position_per_department",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.name} — {self.department.name}"
 
 
 class FinanceExpenseCategory(models.Model):
@@ -1829,10 +1860,33 @@ class LiabilityPayment(models.Model):
 
 
 class FinanceEmployee(models.Model):
+    class EmploymentType(models.TextChoices):
+        PERMANENT = "permanent", "Permanent"
+        CONTRACT = "contract", "Contract"
+        CASUAL = "casual", "Casual"
+        SEASONAL = "seasonal", "Seasonal"
+        INTERN = "intern", "Intern"
+
+    class PaymentMethod(models.TextChoices):
+        BANK = "bank", "Bank"
+        MOBILE_MONEY = "mobile_money", "Mobile money"
+        CASH = "cash", "Cash"
+
     name = models.CharField(max_length=160)
+    first_name = models.CharField(max_length=80, blank=True)
+    middle_name = models.CharField(max_length=80, blank=True)
+    last_name = models.CharField(max_length=80, blank=True)
     employee_number = models.CharField(max_length=32, unique=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    gender = models.CharField(max_length=32, blank=True)
+    nationality = models.CharField(max_length=80, blank=True)
+    national_id = models.CharField(max_length=80, blank=True)
     phone = models.CharField(max_length=40, blank=True)
     email = models.EmailField(blank=True)
+    address = models.TextField(blank=True)
+    emergency_contact_name = models.CharField(max_length=160, blank=True)
+    emergency_contact_relationship = models.CharField(max_length=80, blank=True)
+    emergency_contact_phone = models.CharField(max_length=40, blank=True)
     department = models.ForeignKey(
         FinanceDepartment,
         on_delete=models.PROTECT,
@@ -1840,17 +1894,68 @@ class FinanceEmployee(models.Model):
         blank=True,
         related_name="employees",
     )
+    position = models.ForeignKey(
+        FinanceJobPosition,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="employees",
+    )
+    employment_type = models.CharField(
+        max_length=16,
+        choices=EmploymentType.choices,
+        default=EmploymentType.PERMANENT,
+    )
+    reporting_manager = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="direct_reports",
+    )
+    date_hired = models.DateField(null=True, blank=True)
+    contract_start_date = models.DateField(null=True, blank=True)
+    contract_end_date = models.DateField(null=True, blank=True)
+    probation_months = models.PositiveSmallIntegerField(null=True, blank=True)
+    work_location = models.CharField(max_length=160, blank=True)
+    employee_category = models.CharField(max_length=80, blank=True)
     basic_salary_ugx = models.DecimalField(
         max_digits=14,
         decimal_places=2,
         default=0,
         validators=[MinValueValidator(0)],
     )
+    payment_method = models.CharField(
+        max_length=16,
+        choices=PaymentMethod.choices,
+        blank=True,
+    )
+    bank_name = models.CharField(max_length=120, blank=True)
+    bank_account_name = models.CharField(max_length=160, blank=True)
+    bank_account_number = models.CharField(max_length=80, blank=True)
+    mobile_money_provider = models.CharField(max_length=80, blank=True)
+    mobile_money_number = models.CharField(max_length=40, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["name"]
+
+
+class StaffManagementAuditLog(models.Model):
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="staff_management_audit_logs",
+    )
+    action = models.CharField(max_length=32)
+    object_type = models.CharField(max_length=32)
+    object_id = models.CharField(max_length=64)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
 
 
 class PayrollPeriod(models.Model):

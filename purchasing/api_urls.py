@@ -19,6 +19,15 @@ from .finance import (
     FinancePeriods,
     FinanceReports,
 )
+from .staff_management import (
+    StaffDepartmentDetail,
+    StaffDepartments,
+    StaffEmployeeDetail,
+    StaffEmployees,
+    StaffManagementOverview,
+    StaffPositionDetail,
+    StaffPositions,
+)
 from .external_orders import (
     ExternalOrderAction,
     ExternalOrderDeliveryConfirm,
@@ -92,6 +101,13 @@ urlpatterns = [
     path("finance/liabilities/<int:pk>/payments/", FinanceLiabilityPayment.as_view(), name="finance_liability_payment"),
     path("finance/payroll/", FinancePayroll.as_view(), name="finance_payroll"),
     path("finance/employees/", FinanceEmployees.as_view(), name="finance_employees"),
+    path("staff-management/overview/", StaffManagementOverview.as_view(), name="staff_management_overview"),
+    path("staff-management/employees/", StaffEmployees.as_view(), name="staff_management_employees"),
+    path("staff-management/employees/<int:pk>/", StaffEmployeeDetail.as_view(), name="staff_management_employee_detail"),
+    path("staff-management/departments/", StaffDepartments.as_view(), name="staff_management_departments"),
+    path("staff-management/departments/<int:pk>/", StaffDepartmentDetail.as_view(), name="staff_management_department_detail"),
+    path("staff-management/positions/", StaffPositions.as_view(), name="staff_management_positions"),
+    path("staff-management/positions/<int:pk>/", StaffPositionDetail.as_view(), name="staff_management_position_detail"),
     path("finance/farm/", FinanceFarm.as_view(), name="finance_farm"),
     path("finance/periods/", FinancePeriods.as_view(), name="finance_periods"),
     path("finance/reports/", FinanceReports.as_view(), name="finance_reports"),
