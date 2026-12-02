@@ -28,6 +28,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import Category, Order, OrderItem, Product
+from core.staff_api_serializers import (
+    ImageFileField,
+    _delete_cloudinary_image,
+    _new_image_public_id,
+    _upload_cloudinary_image,
+)
 from .models import (
     FinanceAccount,
     GoodsReceipt,
@@ -1461,6 +1467,7 @@ class InventoryOverview(PurchasingAPIView):
 
 class InventoryStockList(PurchasingAPIView):
     roles_by_method = {"GET": READ_ROLES, "POST": (MANAGER, PROCUREMENT)}
+    parser_classes = (JSONParser, FormParser, MultiPartParser)
 
     def get(self, request):
         queryset = PurchasingItem.objects.filter(is_active=True).select_related(
@@ -1664,6 +1671,15 @@ class InventoryStockList(PurchasingAPIView):
             reorder_quantity=inventory_decimal(payload.get("reorder_quantity"), "reorder_quantity"),
             is_active=True,
         )
+        image_file = request.data.get("image_file")
+        if image_file:
+            image_file = ImageFileField(required=False).run_validation(image_file)
+            upload = _upload_cloudinary_image(
+                image_file, _new_image_public_id("inventory_items")
+            )
+            item.image_url = upload["secure_url"]
+            item.image_public_id = upload["public_id"]
+            item.save(update_fields=("image_url", "image_public_id", "updated_at"))
         InventoryAuditLog.objects.create(
             actor=request.user,
             action="inventory_item_created",
@@ -1676,6 +1692,7 @@ class InventoryStockList(PurchasingAPIView):
 
 class InventoryStockDetail(PurchasingAPIView):
     roles_by_method = {"GET": READ_ROLES, "PATCH": (MANAGER, PROCUREMENT)}
+    parser_classes = (JSONParser, FormParser, MultiPartParser)
 
     def get(self, request, pk):
         item = get_object_or_404(
@@ -1828,6 +1845,23 @@ class InventoryStockDetail(PurchasingAPIView):
             PurchasingItem.objects.select_for_update(), pk=pk
         )
         payload = request.data
+        old_image_public_id = item.image_public_id
+        image_file = payload.get("image_file")
+        if image_file:
+            image_file = ImageFileField(required=False).run_validation(image_file)
+            upload = _upload_cloudinary_image(
+                image_file, _new_image_public_id("inventory_items")
+            )
+            item.image_url = upload["secure_url"]
+            item.image_public_id = upload["public_id"]
+        elif str(payload.get("remove_image", "")).lower() in ("1", "true", "yes"):
+            item.image_url = ""
+            item.image_public_id = ""
+        elif "image_url" in payload:
+            new_image_url = str(payload.get("image_url", "")).strip()
+            if new_image_url != item.image_url:
+                item.image_url = new_image_url
+                item.image_public_id = ""
         if "name" in payload:
             name = str(payload["name"]).strip()
             if not name:
@@ -1844,7 +1878,6 @@ class InventoryStockDetail(PurchasingAPIView):
             ("category", "category"),
             ("description", "description"),
             ("unit_of_measure", "unit"),
-            ("image_url", "image_url"),
         ):
             if payload_key in payload:
                 setattr(item, field, str(payload[payload_key]).strip())
@@ -1886,6 +1919,10 @@ class InventoryStockDetail(PurchasingAPIView):
         if "is_active" in payload:
             item.is_active = bool(payload["is_active"])
         item.save()
+        if old_image_public_id and old_image_public_id != item.image_public_id:
+            transaction.on_commit(
+                lambda public_id=old_image_public_id: _delete_cloudinary_image(public_id)
+            )
         InventoryAuditLog.objects.create(
             actor=request.user,
             action="inventory_item_updated",

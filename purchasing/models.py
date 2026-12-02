@@ -134,6 +134,7 @@ class PurchasingItem(models.Model):
     )
     unit_of_measure = models.CharField(max_length=32, default="each")
     image_url = models.URLField(max_length=1000, blank=True)
+    image_public_id = models.CharField(max_length=255, blank=True)
     linked_menu_product = models.ForeignKey(
         "core.Product",
         on_delete=models.SET_NULL,

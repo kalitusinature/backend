@@ -1,11 +1,13 @@
 from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 from zipfile import ZipFile
 from xml.etree import ElementTree
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db.models import Sum
 from django.test import TestCase
 from rest_framework.authtoken.models import Token
@@ -1312,6 +1314,38 @@ class InventoryMovementLedgerApiTests(TestCase):
                 quantity_out=Decimal("2"),
             ).exists()
         )
+
+    def test_stock_item_image_upload_uses_cloudinary_and_saves_url(self):
+        image = SimpleUploadedFile(
+            "rice.webp",
+            b"valid image bytes",
+            content_type="image/webp",
+        )
+        with patch(
+            "purchasing.views._upload_cloudinary_image",
+            return_value={
+                "secure_url": "https://res.cloudinary.com/test/inventory/rice.webp",
+                "public_id": "kalitusi/inventory_items/rice",
+            },
+        ) as upload:
+            response = self.client.post(
+                "/api/v1/staff/purchasing/inventory/stock/",
+                {
+                    "name": "Image Upload Rice",
+                    "item_type": "stock",
+                    "unit": "kg",
+                    "image_file": image,
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 201, response.data)
+        item = PurchasingItem.objects.get(pk=response.data["id"])
+        self.assertEqual(
+            item.image_url,
+            "https://res.cloudinary.com/test/inventory/rice.webp",
+        )
+        self.assertEqual(item.image_public_id, "kalitusi/inventory_items/rice")
+        upload.assert_called_once()
 
     def test_loss_and_approved_customer_return_create_accounting_and_ledger_records(self):
         post_inventory_movement(
