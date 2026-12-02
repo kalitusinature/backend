@@ -1069,6 +1069,70 @@ class InventoryRecipeManagementApiTests(TestCase):
         )
 
 
+class FinanceAccountingWorkspaceApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="finance-manager",
+            password="finance-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+
+    def test_manual_journal_transaction_is_balanced_and_reported(self):
+        cash = FinanceAccount.objects.get(code="1000")
+        expense = FinanceAccount.objects.get(code="5000")
+        response = self.client.post(
+            "/api/v1/staff/purchasing/finance/transactions/",
+            {
+                "idempotency_key": "finance-test-transaction-1",
+                "transaction_date": date.today().isoformat(),
+                "description": "Electricity bill",
+                "category": "Utilities",
+                "amount_ugx": "125000.00",
+                "payment_method": "cash",
+                "debit_account_id": expense.pk,
+                "credit_account_id": cash.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        entry = JournalEntry.objects.get(reference=response.data["journal_reference"])
+        totals = entry.lines.aggregate(
+            debit=Sum("debit_ugx"),
+            credit=Sum("credit_ugx"),
+        )
+        self.assertEqual(totals["debit"], Decimal("125000.00"))
+        self.assertEqual(totals["credit"], Decimal("125000.00"))
+
+        repeated = self.client.post(
+            "/api/v1/staff/purchasing/finance/transactions/",
+            {
+                "idempotency_key": "finance-test-transaction-1",
+            },
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 200, repeated.data)
+        self.assertEqual(
+            JournalEntry.objects.filter(reference=response.data["journal_reference"]).count(),
+            1,
+        )
+
+        trial = self.client.get(
+            "/api/v1/staff/purchasing/finance/reports/",
+            {"report": "trial_balance"},
+        )
+        self.assertEqual(trial.status_code, 200, trial.data)
+        self.assertEqual(
+            Decimal(trial.data["total_debit"]),
+            Decimal(trial.data["total_credit"]),
+        )
+
+
 class ExternalBusinessOrderApiTests(TestCase):
     def setUp(self):
         user_model = get_user_model()

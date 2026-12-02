@@ -1,5 +1,24 @@
 from django.urls import path
 
+from .finance import (
+    FinanceAccountDetail,
+    FinanceAccountView,
+    FinanceAssets,
+    FinanceCashAccounts,
+    FinanceCashTransactions,
+    FinanceDepreciation,
+    FinanceDepartmentsAndCategories,
+    FinanceEmployees,
+    FinanceFarm,
+    FinanceJournal,
+    FinanceLiabilities,
+    FinanceLiabilityPayment,
+    FinanceManualTransactions,
+    FinanceOverview,
+    FinancePayroll,
+    FinancePeriods,
+    FinanceReports,
+)
 from .external_orders import (
     ExternalOrderAction,
     ExternalOrderDeliveryConfirm,
@@ -59,6 +78,23 @@ from .views import (
 )
 
 urlpatterns = [
+    path("finance/overview/", FinanceOverview.as_view(), name="finance_overview"),
+    path("finance/accounts/", FinanceAccountView.as_view(), name="finance_accounts"),
+    path("finance/accounts/<int:pk>/", FinanceAccountDetail.as_view(), name="finance_account_detail"),
+    path("finance/departments-categories/", FinanceDepartmentsAndCategories.as_view(), name="finance_departments_categories"),
+    path("finance/journal/", FinanceJournal.as_view(), name="finance_journal"),
+    path("finance/transactions/", FinanceManualTransactions.as_view(), name="finance_transactions"),
+    path("finance/cash/accounts/", FinanceCashAccounts.as_view(), name="finance_cash_accounts"),
+    path("finance/cash/transactions/", FinanceCashTransactions.as_view(), name="finance_cash_transactions"),
+    path("finance/assets/", FinanceAssets.as_view(), name="finance_assets"),
+    path("finance/assets/<int:pk>/depreciation/", FinanceDepreciation.as_view(), name="finance_asset_depreciation"),
+    path("finance/liabilities/", FinanceLiabilities.as_view(), name="finance_liabilities"),
+    path("finance/liabilities/<int:pk>/payments/", FinanceLiabilityPayment.as_view(), name="finance_liability_payment"),
+    path("finance/payroll/", FinancePayroll.as_view(), name="finance_payroll"),
+    path("finance/employees/", FinanceEmployees.as_view(), name="finance_employees"),
+    path("finance/farm/", FinanceFarm.as_view(), name="finance_farm"),
+    path("finance/periods/", FinancePeriods.as_view(), name="finance_periods"),
+    path("finance/reports/", FinanceReports.as_view(), name="finance_reports"),
     path("external-orders/menu/", ExternalOrderMenu.as_view(), name="external_order_menu"),
     path("external-orders/reports/", ExternalOrderReport.as_view(), name="external_order_reports"),
     path("external-orders/", ExternalOrders.as_view(), name="external_orders"),

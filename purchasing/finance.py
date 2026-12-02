@@ -1,0 +1,1701 @@
+from decimal import Decimal, InvalidOperation
+from io import BytesIO, StringIO
+import csv
+
+from django.db import transaction
+from django.db.models import Sum
+from django.http import HttpResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from core.models import LodgeReservation, Order, Payment, SalesDocument
+from .models import (
+    AccountingPeriod,
+    BusinessLiability,
+    CashFinanceAccount,
+    CashFinanceTransaction,
+    FixedAssetDepreciation,
+    FixedBusinessAsset,
+    FinanceDepartment,
+    FinanceEmployee,
+    FinanceExpenseCategory,
+    FinanceAccount,
+    FarmProductionRecord,
+    JournalEntry,
+    JournalLine,
+    LiabilityPayment,
+    LivestockFinanceAsset,
+    ManualFinanceTransaction,
+    PayrollLine,
+    PayrollPeriod,
+    PurchasingItem,
+    PurchasingSettings,
+    SupplierInvoice,
+    SupplierPayment,
+)
+from .permissions import ACCOUNTANT, MANAGER, PURCHASING_ROLES, PurchasingRolePermission
+from .services import create_journal_entry
+
+
+CENT = Decimal("0.01")
+ZERO = Decimal("0.00")
+
+
+def parse_date_or_today(value, field):
+    if not value:
+        return timezone.localdate()
+    parsed = parse_date(str(value))
+    if not parsed:
+        raise ValidationError({field: "Use YYYY-MM-DD format."})
+    return parsed
+
+
+def decimal_value(value, field, minimum=ZERO, maximum=None):
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError({field: "Enter a valid amount."})
+    if not result.is_finite() or result < minimum:
+        raise ValidationError({field: f"Enter a value of at least {minimum}."})
+    if maximum is not None and result > maximum:
+        raise ValidationError({field: f"Enter a value no greater than {maximum}."})
+    return result.quantize(CENT)
+
+
+def integer_value(value, field, minimum=1):
+    if isinstance(value, bool):
+        raise ValidationError({field: "Enter a whole number."})
+    try:
+        result = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError({field: "Enter a whole number."})
+    if result < minimum:
+        raise ValidationError({field: f"Enter a value of at least {minimum}."})
+    return result
+
+
+def lines_payload(entry):
+    return [
+        {
+            "id": line.pk,
+            "account_id": line.account_id,
+            "account_code": line.account.code,
+            "account_name": line.account.name,
+            "account_type": line.account.account_type,
+            "description": line.description,
+            "debit_ugx": str(line.debit_ugx),
+            "credit_ugx": str(line.credit_ugx),
+        }
+        for line in entry.lines.select_related("account").all()
+    ]
+
+
+def journal_payload(entry):
+    debit = sum(
+        (line.debit_ugx for line in entry.lines.all()),
+        ZERO,
+    )
+    credit = sum(
+        (line.credit_ugx for line in entry.lines.all()),
+        ZERO,
+    )
+    return {
+        "id": entry.pk,
+        "reference": entry.reference,
+        "source_type": entry.source_type,
+        "source_id": entry.source_id,
+        "entry_date": entry.entry_date.isoformat(),
+        "memo": entry.memo,
+        "created_by": entry.created_by.get_full_name() or entry.created_by.username,
+        "created_at": entry.created_at.isoformat(),
+        "debit_ugx": str(debit.quantize(CENT)),
+        "credit_ugx": str(credit.quantize(CENT)),
+        "balanced": debit == credit,
+        "lines": lines_payload(entry),
+    }
+
+
+def period_for_date(date_value):
+    period = AccountingPeriod.objects.filter(
+        start_date__lte=date_value,
+        end_date__gte=date_value,
+    ).first()
+    if period and period.status == AccountingPeriod.Status.CLOSED:
+        raise ValidationError(
+            {"entry_date": "This accounting period is closed."}
+        )
+
+
+class FinanceAPIView(APIView):
+    authentication_classes = (TokenAuthentication,)
+    permission_classes = (PurchasingRolePermission,)
+    required_roles = PURCHASING_ROLES
+
+
+class FinanceOverview(FinanceAPIView):
+    def get(self, request):
+        start = parse_date_or_today(request.query_params.get("start"), "start")
+        end = parse_date_or_today(
+            request.query_params.get("end"),
+            "end",
+        )
+        if start > end:
+            raise ValidationError({"start": "Start date must be before end date."})
+
+        lines = JournalLine.objects.filter(entry__entry_date__range=(start, end))
+        totals = {
+            row["account__account_type"]: (
+                row["debit"] - row["credit"]
+                if row["account__account_type"] in ("asset", "expense")
+                else row["credit"] - row["debit"]
+            )
+            for row in lines.values("account__account_type").annotate(
+                debit=Sum("debit_ugx"),
+                credit=Sum("credit_ugx"),
+            )
+        }
+        revenue = Decimal(totals.get("income", ZERO) or ZERO)
+        expenses = Decimal(totals.get("expense", ZERO) or ZERO)
+        gross_profit = revenue - expenses
+
+        receivable = (
+            SalesDocument.objects.exclude(category=SalesDocument.Category.COTTAGE)
+            .aggregate(
+                total=Sum("total_ugx"),
+                paid=Sum("amount_paid_ugx"),
+            )
+        )
+        accounts_receivable = Decimal(
+            receivable["total"] or 0
+        ) - Decimal(receivable["paid"] or 0)
+
+        payable = SupplierInvoice.objects.exclude(
+            status__in=(
+                SupplierInvoice.Status.DRAFT,
+                SupplierInvoice.Status.CANCELLED,
+            )
+        ).aggregate(total=Sum("outstanding_ugx"))
+        accounts_payable = Decimal(payable["total"] or 0)
+
+        cash = sum(
+            (account.balance_ugx() for account in CashFinanceAccount.objects.filter(is_active=True)),
+            ZERO,
+        )
+        inventory_value = sum(
+            (
+                item.quantity_on_hand * item.average_unit_cost_ugx
+                for item in PurchasingItem.objects.filter(is_active=True)
+            ),
+            ZERO,
+        )
+        asset_value = sum(
+            (
+                asset.book_value_ugx(end)
+                for asset in FixedBusinessAsset.objects.filter(is_active=True)
+            ),
+            ZERO,
+        )
+        liability_value = sum(
+            (
+                liability.outstanding_ugx()
+                for liability in BusinessLiability.objects.filter(is_active=True)
+            ),
+            ZERO,
+        )
+        payroll_obligations = sum(
+            (
+                line.net_salary_ugx
+                for line in PayrollLine.objects.filter(
+                    payroll__status__in=("draft", "approved")
+                )
+            ),
+            ZERO,
+        )
+        monthly = {}
+        for line in lines.select_related("entry", "account"):
+            month = line.entry.entry_date.strftime("%Y-%m")
+            row = monthly.setdefault(
+                month,
+                {
+                    "month": month,
+                    "income": ZERO,
+                    "expenses": ZERO,
+                },
+            )
+            if line.account.account_type == "income":
+                row["income"] += line.credit_ugx - line.debit_ugx
+            if line.account.account_type == "expense":
+                row["expenses"] += line.debit_ugx - line.credit_ugx
+        chart = [
+            {
+                "month": month,
+                "income": str(row["income"]),
+                "expenses": str(row["expenses"]),
+                "profit": str(row["income"] - row["expenses"]),
+            }
+            for month, row in sorted(monthly.items())
+        ]
+        return Response(
+            {
+                "period": {"start": start.isoformat(), "end": end.isoformat()},
+                "cards": {
+                    "total_revenue": str(revenue),
+                    "total_operating_expenses": str(expenses),
+                    "net_profit": str(revenue - expenses),
+                    "gross_profit": str(gross_profit),
+                    "cash_on_hand": str(cash),
+                    "bank_and_mobile_money": str(
+                        sum(
+                            (
+                                account.balance_ugx()
+                                for account in CashFinanceAccount.objects.filter(
+                                    is_active=True,
+                                    kind__in=("bank", "mobile_money"),
+                                )
+                            ),
+                            ZERO,
+                        )
+                    ),
+                    "accounts_receivable": str(accounts_receivable),
+                    "accounts_payable": str(accounts_payable),
+                    "total_assets": str(asset_value + inventory_value + cash),
+                    "total_liabilities": str(liability_value + accounts_payable),
+                    "employee_salary_obligations": str(payroll_obligations),
+                    "inventory_value": str(inventory_value),
+                    "outstanding_loans": str(
+                        sum(
+                            (
+                                liability.outstanding_ugx()
+                                for liability in BusinessLiability.objects.filter(
+                                    is_active=True,
+                                    kind__in=("bank_loan", "owner_loan"),
+                                )
+                            ),
+                            ZERO,
+                        )
+                    ),
+                },
+                "chart": chart,
+            }
+        )
+
+
+class FinanceAccountView(FinanceAPIView):
+    def get(self, request):
+        rows = FinanceAccount.objects.filter(is_active=True).order_by("code")
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "code": row.code,
+                    "name": row.name,
+                    "account_type": row.account_type,
+                    "is_active": row.is_active,
+                    "is_system": row.is_system,
+                }
+                for row in rows
+            ]
+        )
+
+    def post(self, request):
+        code = str(request.data.get("code", "")).strip().upper()
+        name = str(request.data.get("name", "")).strip()
+        account_type = str(request.data.get("account_type", "")).strip()
+        if not code or not name:
+            raise ValidationError({"detail": "Account code and name are required."})
+        if account_type not in FinanceAccount.AccountType.values:
+            raise ValidationError({"account_type": "Unknown account type."})
+        account = FinanceAccount.objects.create(
+            code=code,
+            name=name,
+            account_type=account_type,
+            is_active=True,
+        )
+        return Response(
+            {
+                "id": account.pk,
+                "code": account.code,
+                "name": account.name,
+                "account_type": account.account_type,
+                "is_active": account.is_active,
+                "is_system": account.is_system,
+            },
+            status=201,
+        )
+
+
+class FinanceAccountDetail(FinanceAPIView):
+    def patch(self, request, pk):
+        account = FinanceAccount.objects.filter(pk=pk).first()
+        if not account:
+            raise ValidationError({"detail": "Account not found."})
+        if account.is_system:
+            raise ValidationError({"detail": "System accounts cannot be renamed or retyped."})
+        name = str(request.data.get("name", account.name)).strip()
+        is_active = request.data.get("is_active", account.is_active)
+        if not name:
+            raise ValidationError({"name": "Account name is required."})
+        account.name = name
+        account.is_active = bool(is_active)
+        account.save(update_fields=("name", "is_active"))
+        return Response(
+            {
+                "id": account.pk,
+                "code": account.code,
+                "name": account.name,
+                "account_type": account.account_type,
+                "is_active": account.is_active,
+                "is_system": account.is_system,
+            }
+        )
+
+
+class FinanceDepartmentsAndCategories(FinanceAPIView):
+    def get(self, request):
+        departments = [
+            {"id": row.pk, "name": row.name, "code": row.code, "is_active": row.is_active}
+            for row in FinanceDepartment.objects.all()
+        ]
+        categories = [
+            {
+                "id": row.pk,
+                "name": row.name,
+                "code": row.code,
+                "parent_id": row.parent_id,
+                "department_id": row.department_id,
+                "account_id": row.account_id,
+                "is_active": row.is_active,
+            }
+            for row in FinanceExpenseCategory.objects.select_related("account").all()
+        ]
+        return Response({"departments": departments, "categories": categories})
+
+    def post(self, request):
+        kind = str(request.data.get("kind", "")).strip()
+        if kind == "department":
+            name = str(request.data.get("name", "")).strip()
+            code = str(request.data.get("code", "")).strip().upper()
+            if not name or not code:
+                raise ValidationError({"detail": "Department name and code are required."})
+            row = FinanceDepartment.objects.create(name=name, code=code)
+            return Response({"id": row.pk, "name": row.name, "code": row.code, "is_active": row.is_active}, status=201)
+        if kind == "category":
+            name = str(request.data.get("name", "")).strip()
+            code = str(request.data.get("code", "")).strip().upper()
+            account_id = integer_value(request.data.get("account_id"), "account_id")
+            if not name or not code:
+                raise ValidationError({"detail": "Category name and code are required."})
+            account = FinanceAccount.objects.filter(pk=account_id, is_active=True).first()
+            if not account:
+                raise ValidationError({"account_id": "Choose an active finance account."})
+            department_id = request.data.get("department_id")
+            department = (
+                FinanceDepartment.objects.filter(pk=department_id).first()
+                if department_id
+                else None
+            )
+            parent_id = request.data.get("parent_id")
+            parent = (
+                FinanceExpenseCategory.objects.filter(pk=parent_id).first()
+                if parent_id
+                else None
+            )
+            row = FinanceExpenseCategory.objects.create(
+                name=name,
+                code=code,
+                account=account,
+                department=department,
+                parent=parent,
+            )
+            return Response(
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "code": row.code,
+                    "parent_id": row.parent_id,
+                    "department_id": row.department_id,
+                    "account_id": row.account_id,
+                    "is_active": row.is_active,
+                },
+                status=201,
+            )
+        raise ValidationError({"kind": "Choose department or category."})
+
+
+class FinanceJournal(FinanceAPIView):
+    def get(self, request):
+        entries = JournalEntry.objects.select_related("created_by").prefetch_related(
+            "lines__account"
+        ).all()
+        start = request.query_params.get("start")
+        end = request.query_params.get("end")
+        if start:
+            entries = entries.filter(entry_date__gte=parse_date_or_today(start, "start"))
+        if end:
+            entries = entries.filter(entry_date__lte=parse_date_or_today(end, "end"))
+        query = request.query_params.get("q", "").strip()
+        if query:
+            entries = entries.filter(
+                memo__icontains=query
+            ) | entries.filter(reference__icontains=query)
+        return Response([journal_payload(entry) for entry in entries[:500]])
+
+
+class FinanceManualTransactions(FinanceAPIView):
+    def get(self, request):
+        transactions = ManualFinanceTransaction.objects.select_related(
+            "debit_account",
+            "credit_account",
+            "department",
+            "cash_account",
+            "created_by",
+        ).all()
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            transactions = transactions.filter(status=status_filter)
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "reference": row.reference,
+                    "transaction_date": row.transaction_date.isoformat(),
+                    "description": row.description,
+                    "category": row.category,
+                    "amount_ugx": str(row.amount_ugx),
+                    "payment_method": row.payment_method,
+                    "department": row.department.name if row.department_id else "",
+                    "cash_account": row.cash_account.name if row.cash_account_id else "",
+                    "related_party": row.related_party,
+                    "attachment_url": row.attachment_url,
+                    "status": row.status,
+                    "debit_account": row.debit_account.name,
+                    "credit_account": row.credit_account.name,
+                    "created_by": row.created_by.get_full_name() or row.created_by.username,
+                    "journal_reference": row.journal_entry.reference if row.journal_entry_id else "",
+                }
+                for row in transactions[:500]
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        idempotency_key = str(request.data.get("idempotency_key", "")).strip()
+        if not idempotency_key:
+            raise ValidationError({"idempotency_key": "An idempotency key is required."})
+        existing = ManualFinanceTransaction.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if existing:
+            return Response(
+                {
+                    "id": existing.pk,
+                    "reference": existing.reference,
+                    "status": existing.status,
+                }
+            )
+        description = str(request.data.get("description", "")).strip()
+        category = str(request.data.get("category", "")).strip()
+        if not description or not category:
+            raise ValidationError(
+                {"detail": "Description and category are required."}
+            )
+        amount = decimal_value(
+            request.data.get("amount_ugx"),
+            "amount_ugx",
+            Decimal("0.01"),
+        )
+        entry_date = parse_date_or_today(
+            request.data.get("transaction_date"),
+            "transaction_date",
+        )
+        period_for_date(entry_date)
+        debit_id = integer_value(request.data.get("debit_account_id"), "debit_account_id")
+        credit_id = integer_value(request.data.get("credit_account_id"), "credit_account_id")
+        debit_account = FinanceAccount.objects.filter(
+            pk=debit_id,
+            is_active=True,
+        ).first()
+        credit_account = FinanceAccount.objects.filter(
+            pk=credit_id,
+            is_active=True,
+        ).first()
+        if not debit_account or not credit_account:
+            raise ValidationError({"detail": "Choose two active finance accounts."})
+        department_id = request.data.get("department_id")
+        department = (
+            FinanceDepartment.objects.filter(pk=department_id).first()
+            if department_id
+            else None
+        )
+        cash_account_id = request.data.get("cash_account_id")
+        cash_account = (
+            CashFinanceAccount.objects.filter(pk=cash_account_id).first()
+            if cash_account_id
+            else None
+        )
+        row = ManualFinanceTransaction.objects.create(
+            idempotency_key=idempotency_key,
+            transaction_date=entry_date,
+            description=description,
+            category=category,
+            amount_ugx=amount,
+            payment_method=str(request.data.get("payment_method", "cash")),
+            cash_account=cash_account,
+            department=department,
+            debit_account=debit_account,
+            credit_account=credit_account,
+            related_party=str(request.data.get("related_party", "")).strip(),
+            attachment_url=str(request.data.get("attachment_url", "")).strip(),
+            created_by=request.user,
+        )
+        entry = create_journal_entry(
+            source_type="manual_transaction",
+            source_id=row.pk,
+            entry_date=entry_date,
+            memo=description,
+            actor=request.user,
+            entries=[
+                (debit_account, amount, ZERO, description),
+                (credit_account, ZERO, amount, description),
+            ],
+        )
+        row.status = ManualFinanceTransaction.Status.POSTED
+        row.journal_entry = entry
+        row.approved_by = request.user
+        row.posted_at = timezone.now()
+        row.save(
+            update_fields=(
+                "status",
+                "journal_entry",
+                "approved_by",
+                "posted_at",
+            )
+        )
+        return Response(
+            {
+                "id": row.pk,
+                "reference": row.reference,
+                "status": row.status,
+                "journal_reference": entry.reference,
+            },
+            status=201,
+        )
+
+
+class FinanceCashAccounts(FinanceAPIView):
+    def get(self, request):
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "account_number": row.account_number,
+                    "kind": row.kind,
+                    "finance_account_id": row.finance_account_id,
+                    "opening_balance_ugx": str(row.opening_balance_ugx),
+                    "opening_balance_date": row.opening_balance_date.isoformat(),
+                    "current_balance_ugx": str(row.balance_ugx()),
+                    "is_active": row.is_active,
+                }
+                for row in CashFinanceAccount.objects.select_related("finance_account").all()
+            ]
+        )
+
+    def post(self, request):
+        name = str(request.data.get("name", "")).strip()
+        kind = str(request.data.get("kind", "")).strip()
+        finance_account_id = integer_value(
+            request.data.get("finance_account_id"),
+            "finance_account_id",
+        )
+        if not name or kind not in CashFinanceAccount.AccountKind.values:
+            raise ValidationError({"detail": "Name and valid account kind are required."})
+        finance_account = FinanceAccount.objects.filter(
+            pk=finance_account_id,
+            is_active=True,
+        ).first()
+        if not finance_account:
+            raise ValidationError({"finance_account_id": "Choose an active finance account."})
+        row = CashFinanceAccount.objects.create(
+            name=name,
+            account_number=str(request.data.get("account_number", "")).strip(),
+            kind=kind,
+            finance_account=finance_account,
+            opening_balance_ugx=decimal_value(
+                request.data.get("opening_balance_ugx", "0"),
+                "opening_balance_ugx",
+            ),
+            opening_balance_date=parse_date_or_today(
+                request.data.get("opening_balance_date"),
+                "opening_balance_date",
+            ),
+        )
+        return Response(
+            {
+                "id": row.pk,
+                "name": row.name,
+                "kind": row.kind,
+                "current_balance_ugx": str(row.balance_ugx()),
+            },
+            status=201,
+        )
+
+
+class FinanceCashTransactions(FinanceAPIView):
+    def get(self, request):
+        rows = CashFinanceTransaction.objects.select_related(
+            "account",
+            "department",
+            "category",
+            "created_by",
+        ).all()
+        account_id = request.query_params.get("account")
+        if account_id:
+            rows = rows.filter(account_id=account_id)
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "reference": row.reference,
+                    "account": row.account.name,
+                    "account_id": row.account_id,
+                    "transaction_type": row.transaction_type,
+                    "transaction_date": row.transaction_date.isoformat(),
+                    "description": row.description,
+                    "amount_ugx": str(row.amount_ugx),
+                    "net_ugx": str(row.net_ugx),
+                    "department": row.department.name if row.department_id else "",
+                    "category": row.category.name if row.category_id else "",
+                    "related_party": row.related_party,
+                    "attachment_url": row.attachment_url,
+                    "created_by": row.created_by.get_full_name() or row.created_by.username,
+                    "journal_reference": row.journal_entry.reference if row.journal_entry_id else "",
+                }
+                for row in rows[:500]
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        idempotency_key = str(request.data.get("idempotency_key", "")).strip()
+        if not idempotency_key:
+            raise ValidationError({"idempotency_key": "An idempotency key is required."})
+        existing = CashFinanceTransaction.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if existing:
+            return Response(
+                {
+                    "id": existing.pk,
+                    "reference": existing.reference,
+                }
+            )
+        account_id = integer_value(request.data.get("account_id"), "account_id")
+        account = CashFinanceAccount.objects.select_for_update().filter(
+            pk=account_id,
+            is_active=True,
+        ).first()
+        if not account:
+            raise ValidationError({"account_id": "Choose an active cash, bank or mobile money account."})
+        transaction_type = str(request.data.get("transaction_type", "")).strip()
+        if transaction_type not in CashFinanceTransaction.TransactionType.values:
+            raise ValidationError({"transaction_type": "Unknown transaction type."})
+        amount = decimal_value(
+            request.data.get("amount_ugx"),
+            "amount_ugx",
+            Decimal("0.01"),
+        )
+        description = str(request.data.get("description", "")).strip()
+        if not description:
+            raise ValidationError({"description": "Description is required."})
+        entry_date = parse_date_or_today(
+            request.data.get("transaction_date"),
+            "transaction_date",
+        )
+        period_for_date(entry_date)
+        incoming_types = (
+            CashFinanceTransaction.TransactionType.RECEIPT,
+            CashFinanceTransaction.TransactionType.DEPOSIT,
+            CashFinanceTransaction.TransactionType.TRANSFER_IN,
+        )
+        net = amount if transaction_type in incoming_types else -amount
+        department_id = request.data.get("department_id")
+        department = (
+            FinanceDepartment.objects.filter(pk=department_id).first()
+            if department_id
+            else None
+        )
+        category_id = request.data.get("category_id")
+        category = (
+            FinanceExpenseCategory.objects.filter(pk=category_id).first()
+            if category_id
+            else None
+        )
+        row = CashFinanceTransaction.objects.create(
+            account=account,
+            transaction_type=transaction_type,
+            idempotency_key=idempotency_key,
+            transaction_date=entry_date,
+            description=description,
+            amount_ugx=amount,
+            net_ugx=net,
+            department=department,
+            category=category,
+            related_party=str(request.data.get("related_party", "")).strip(),
+            attachment_url=str(request.data.get("attachment_url", "")).strip(),
+            created_by=request.user,
+        )
+        settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+        if not settings_obj:
+            raise ValidationError({"detail": "Purchasing finance accounts are not configured."})
+        if net >= ZERO:
+            debit_account = account.finance_account
+            credit_account = (
+                category.account
+                if category
+                else (
+                    settings_obj.sales_revenue_account
+                    or settings_obj.expense_account
+                )
+            )
+        else:
+            debit_account = category.account if category else settings_obj.expense_account
+            credit_account = account.finance_account
+        entry = create_journal_entry(
+            source_type="cash_transaction",
+            source_id=row.pk,
+            entry_date=entry_date,
+            memo=description,
+            actor=request.user,
+            entries=[
+                (debit_account, amount if net >= ZERO else ZERO, ZERO if net >= ZERO else amount, description),
+                (credit_account, ZERO if net >= ZERO else amount, amount if net >= ZERO else ZERO, description),
+            ],
+        )
+        row.journal_entry = entry
+        row.save(update_fields=("journal_entry",))
+        return Response(
+            {
+                "id": row.pk,
+                "reference": row.reference,
+                "journal_reference": entry.reference,
+            },
+            status=201,
+        )
+
+
+class FinanceAssets(FinanceAPIView):
+    def get(self, request):
+        as_of = parse_date_or_today(request.query_params.get("as_of"), "as_of")
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "asset_number": row.asset_number,
+                    "department": row.department.name if row.department_id else "",
+                    "location": row.location,
+                    "purchase_date": row.purchase_date.isoformat(),
+                    "purchase_cost_ugx": str(row.purchase_cost_ugx),
+                    "acquisition_cost_ugx": str(row.acquisition_cost_ugx),
+                    "acquisition_value_ugx": str(row.acquisition_value_ugx),
+                    "useful_life_months": row.useful_life_months,
+                    "salvage_value_ugx": str(row.salvage_value_ugx),
+                    "depreciation_method": row.depreciation_method,
+                    "accumulated_depreciation_ugx": str(row.accumulated_depreciation_ugx(as_of)),
+                    "book_value_ugx": str(row.book_value_ugx(as_of)),
+                    "is_active": row.is_active,
+                }
+                for row in FixedBusinessAsset.objects.select_related("department").all()
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        name = str(request.data.get("name", "")).strip()
+        asset_number = str(request.data.get("asset_number", "")).strip()
+        if not name or not asset_number:
+            raise ValidationError({"detail": "Asset name and identification number are required."})
+        purchase_date = parse_date_or_today(
+            request.data.get("purchase_date"),
+            "purchase_date",
+        )
+        period_for_date(purchase_date)
+        accounts = {
+            "asset": FinanceAccount.objects.filter(
+                pk=integer_value(request.data.get("asset_account_id"), "asset_account_id")
+            ).first(),
+            "depreciation": FinanceAccount.objects.filter(
+                pk=integer_value(
+                    request.data.get("accumulated_depreciation_account_id"),
+                    "accumulated_depreciation_account_id",
+                )
+            ).first(),
+            "expense": FinanceAccount.objects.filter(
+                pk=integer_value(
+                    request.data.get("depreciation_expense_account_id"),
+                    "depreciation_expense_account_id",
+                )
+            ).first(),
+        }
+        if not all(accounts.values()):
+            raise ValidationError({"detail": "Choose valid asset, depreciation and expense accounts."})
+        department_id = request.data.get("department_id")
+        department = (
+            FinanceDepartment.objects.filter(pk=department_id).first()
+            if department_id
+            else None
+        )
+        row = FixedBusinessAsset.objects.create(
+            name=name,
+            asset_number=asset_number,
+            department=department,
+            location=str(request.data.get("location", "")).strip(),
+            purchase_date=purchase_date,
+            purchase_cost_ugx=decimal_value(
+                request.data.get("purchase_cost_ugx"),
+                "purchase_cost_ugx",
+            ),
+            acquisition_cost_ugx=decimal_value(
+                request.data.get("acquisition_cost_ugx", "0"),
+                "acquisition_cost_ugx",
+            ),
+            useful_life_months=integer_value(
+                request.data.get("useful_life_months", "60"),
+                "useful_life_months",
+            ),
+            salvage_value_ugx=decimal_value(
+                request.data.get("salvage_value_ugx", "0"),
+                "salvage_value_ugx",
+            ),
+            depreciation_method=str(
+                request.data.get("depreciation_method", "straight_line")
+            ),
+            asset_account=accounts["asset"],
+            accumulated_depreciation_account=accounts["depreciation"],
+            depreciation_expense_account=accounts["expense"],
+            created_by=request.user,
+        )
+        settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+        acquisition_credit = (
+            settings_obj.cash_account if settings_obj else accounts["asset"]
+        )
+        create_journal_entry(
+            source_type="fixed_asset_purchase",
+            source_id=row.pk,
+            entry_date=purchase_date,
+            memo=f"Fixed asset purchase: {row.name}",
+            actor=request.user,
+            entries=[
+                (accounts["asset"], row.acquisition_value_ugx, ZERO, row.name),
+                (acquisition_credit, ZERO, row.acquisition_value_ugx, "Asset acquisition payment"),
+            ],
+        )
+        return Response(
+            {"id": row.pk, "asset_number": row.asset_number, "book_value_ugx": str(row.book_value_ugx(purchase_date))},
+            status=201,
+        )
+
+
+class FinanceLiabilities(FinanceAPIView):
+    def get(self, request):
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "reference": row.reference,
+                    "kind": row.kind,
+                    "name": row.name,
+                    "lender_or_payee": row.lender_or_payee,
+                    "principal_ugx": str(row.principal_ugx),
+                    "interest_rate_percent": str(row.interest_rate_percent),
+                    "opening_date": row.opening_date.isoformat(),
+                    "due_date": row.due_date.isoformat() if row.due_date else "",
+                    "outstanding_ugx": str(row.outstanding_ugx()),
+                    "is_active": row.is_active,
+                }
+                for row in BusinessLiability.objects.select_related("liability_account").all()
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        name = str(request.data.get("name", "")).strip()
+        kind = str(request.data.get("kind", "")).strip()
+        if not name or kind not in BusinessLiability.LiabilityKind.values:
+            raise ValidationError({"detail": "Name and valid liability kind are required."})
+        account_id = integer_value(
+            request.data.get("liability_account_id"),
+            "liability_account_id",
+        )
+        account = FinanceAccount.objects.filter(pk=account_id, is_active=True).first()
+        if not account:
+            raise ValidationError({"liability_account_id": "Choose an active liability account."})
+        row = BusinessLiability.objects.create(
+            kind=kind,
+            name=name,
+            lender_or_payee=str(request.data.get("lender_or_payee", "")).strip(),
+            principal_ugx=decimal_value(
+                request.data.get("principal_ugx", "0"),
+                "principal_ugx",
+            ),
+            interest_rate_percent=decimal_value(
+                request.data.get("interest_rate_percent", "0"),
+                "interest_rate_percent",
+            ),
+            liability_account=account,
+            opening_date=parse_date_or_today(
+                request.data.get("opening_date"),
+                "opening_date",
+            ),
+            due_date=parse_date_or_today(
+                request.data.get("due_date"),
+                "due_date",
+            )
+            if request.data.get("due_date")
+            else None,
+            created_by=request.user,
+        )
+        return Response(
+            {"id": row.pk, "reference": row.reference, "outstanding_ugx": str(row.outstanding_ugx())},
+            status=201,
+        )
+
+
+class FinancePayroll(FinanceAPIView):
+    def get(self, request):
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "start_date": row.start_date.isoformat(),
+                    "end_date": row.end_date.isoformat(),
+                    "status": row.status,
+                    "gross_ugx": str(
+                        sum(
+                            (
+                                line.basic_salary_ugx
+                                + line.allowances_ugx
+                                + line.overtime_ugx
+                                for line in row.lines.all()
+                            ),
+                            ZERO,
+                        )
+                    ),
+                    "net_ugx": str(
+                        sum(
+                            (line.net_salary_ugx for line in row.lines.all()),
+                            ZERO,
+                        )
+                    ),
+                    "employees": row.lines.count(),
+                    "journal_reference": row.journal_entry.reference if row.journal_entry_id else "",
+                }
+                for row in PayrollPeriod.objects.prefetch_related("lines").all()
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        name = str(request.data.get("name", "")).strip()
+        start = parse_date_or_today(request.data.get("start_date"), "start_date")
+        end = parse_date_or_today(request.data.get("end_date"), "end_date")
+        if start >= end:
+            raise ValidationError({"end_date": "End date must be after start date."})
+        period_for_date(start)
+        payroll = PayrollPeriod.objects.create(
+            name=name or f"Payroll {start:%Y-%m}",
+            start_date=start,
+            end_date=end,
+            created_by=request.user,
+        )
+        salary_expense_account_id = request.data.get("salary_expense_account_id")
+        salary_liability_account_id = request.data.get("salary_liability_account_id")
+        salary_expense = FinanceAccount.objects.filter(
+            pk=salary_expense_account_id,
+            is_active=True,
+        ).first()
+        salary_liability = FinanceAccount.objects.filter(
+            pk=salary_liability_account_id,
+            is_active=True,
+        ).first()
+        if not salary_expense or not salary_liability:
+            raise ValidationError({"detail": "Choose salary expense and salary liability accounts."})
+        gross_total = ZERO
+        net_total = ZERO
+        lines = request.data.get("lines")
+        if not isinstance(lines, list) or not lines:
+            raise ValidationError({"lines": "Add at least one employee payroll line."})
+        for line in lines:
+            employee = FinanceEmployee.objects.filter(
+                pk=line.get("employee_id"),
+                is_active=True,
+            ).first()
+            if not employee:
+                raise ValidationError({"lines": "Choose active employees."})
+            basic = decimal_value(line.get("basic_salary_ugx", employee.basic_salary_ugx), "basic_salary_ugx")
+            allowances = decimal_value(line.get("allowances_ugx", "0"), "allowances_ugx")
+            overtime = decimal_value(line.get("overtime_ugx", "0"), "overtime_ugx")
+            deductions = decimal_value(line.get("deductions_ugx", "0"), "deductions_ugx")
+            paye = decimal_value(line.get("paye_ugx", "0"), "paye_ugx")
+            nssf = decimal_value(line.get("nssf_ugx", "0"), "nssf_ugx")
+            gross = basic + allowances + overtime
+            net = gross - deductions - paye - nssf
+            if net < ZERO:
+                raise ValidationError({"lines": "Net salary cannot be negative."})
+            PayrollLine.objects.create(
+                payroll=payroll,
+                employee=employee,
+                basic_salary_ugx=basic,
+                allowances_ugx=allowances,
+                overtime_ugx=overtime,
+                deductions_ugx=deductions,
+                paye_ugx=paye,
+                nssf_ugx=nssf,
+                net_salary_ugx=net,
+            )
+            gross_total += gross
+            net_total += net
+        entry = create_journal_entry(
+            source_type="payroll",
+            source_id=payroll.pk,
+            entry_date=end,
+            memo=f"Approved payroll: {payroll.name}",
+            actor=request.user,
+            entries=[
+                (salary_expense, gross_total, ZERO, "Employee payroll expense"),
+                (salary_liability, ZERO, gross_total, "Salary and statutory obligations payable"),
+            ],
+        )
+        payroll.status = PayrollPeriod.Status.APPROVED
+        payroll.approved_by = request.user
+        payroll.journal_entry = entry
+        payroll.save(
+            update_fields=("status", "approved_by", "journal_entry")
+        )
+        return Response(
+            {
+                "id": payroll.pk,
+                "name": payroll.name,
+                "status": payroll.status,
+                "gross_ugx": str(gross_total),
+                "net_ugx": str(net_total),
+                "journal_reference": entry.reference,
+            },
+            status=201,
+        )
+
+
+class FinanceFarm(FinanceAPIView):
+    def get(self, request):
+        livestock = [
+            {
+                "id": row.pk,
+                "animal_or_group_name": row.animal_or_group_name,
+                "tag_number": row.tag_number,
+                "animal_type": row.animal_type,
+                "breed": row.breed,
+                "purchase_date": row.purchase_date.isoformat(),
+                "purchase_price_ugx": str(row.purchase_price_ugx),
+                "acquisition_cost_ugx": str(row.acquisition_cost_ugx),
+                "carrying_value_ugx": str(row.carrying_value_ugx),
+                "status": row.status,
+            }
+            for row in LivestockFinanceAsset.objects.all()
+        ]
+        production = [
+            {
+                "id": row.pk,
+                "production_date": row.production_date.isoformat(),
+                "product_name": row.product_name,
+                "quantity": str(row.quantity),
+                "unit": row.unit,
+                "livestock_asset": row.livestock_asset.animal_or_group_name if row.livestock_asset_id else "",
+                "inventory_item": row.inventory_item.name if row.inventory_item_id else "",
+                "production_cost_ugx": str(row.production_cost_ugx),
+                "notes": row.notes,
+                "movement_reference": row.movement.reference if row.movement_id else "",
+                "journal_reference": row.journal_entry.reference if row.journal_entry_id else "",
+            }
+            for row in FarmProductionRecord.objects.select_related(
+                "livestock_asset",
+                "inventory_item",
+                "movement",
+                "journal_entry",
+            ).all()
+        ]
+        return Response({"livestock": livestock, "production": production})
+
+    @transaction.atomic
+    def post(self, request):
+        kind = str(request.data.get("kind", "")).strip()
+        if kind == "livestock":
+            name = str(request.data.get("animal_or_group_name", "")).strip()
+            tag = str(request.data.get("tag_number", "")).strip()
+            animal_type = str(request.data.get("animal_type", "")).strip()
+            if not name or not tag or not animal_type:
+                raise ValidationError({"detail": "Name, tag number and animal type are required."})
+            asset_account_id = integer_value(
+                request.data.get("asset_account_id"),
+                "asset_account_id",
+            )
+            asset_account = FinanceAccount.objects.filter(pk=asset_account_id).first()
+            if not asset_account:
+                raise ValidationError({"asset_account_id": "Choose a livestock asset account."})
+            purchase_price = decimal_value(
+                request.data.get("purchase_price_ugx", "0"),
+                "purchase_price_ugx",
+            )
+            acquisition = decimal_value(
+                request.data.get("acquisition_cost_ugx", "0"),
+                "acquisition_cost_ugx",
+            )
+            purchase_date = parse_date_or_today(
+                request.data.get("purchase_date"),
+                "purchase_date",
+            )
+            row = LivestockFinanceAsset.objects.create(
+                animal_or_group_name=name,
+                tag_number=tag,
+                animal_type=animal_type,
+                breed=str(request.data.get("breed", "")).strip(),
+                purchase_date=purchase_date,
+                purchase_price_ugx=purchase_price,
+                acquisition_cost_ugx=acquisition,
+                carrying_value_ugx=purchase_price + acquisition,
+                asset_account=asset_account,
+                created_by=request.user,
+            )
+            settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+            acquisition_credit = (
+                settings_obj.cash_account if settings_obj else asset_account
+            )
+            create_journal_entry(
+                source_type="livestock_purchase",
+                source_id=row.pk,
+                entry_date=purchase_date,
+                memo=f"Livestock purchase: {row.animal_or_group_name}",
+                actor=request.user,
+                entries=[
+                    (asset_account, row.carrying_value_ugx, ZERO, "Livestock asset"),
+                    (
+                        acquisition_credit,
+                        ZERO,
+                        row.carrying_value_ugx,
+                        "Livestock acquisition payment",
+                    ),
+                ],
+            )
+            return Response(
+                {"id": row.pk, "tag_number": row.tag_number, "status": row.status},
+                status=201,
+            )
+        if kind == "production":
+            product_name = str(request.data.get("product_name", "")).strip()
+            quantity = decimal_value(
+                request.data.get("quantity"),
+                "quantity",
+                Decimal("0.001"),
+            )
+            unit = str(request.data.get("unit", "")).strip()
+            if not product_name or not unit:
+                raise ValidationError({"detail": "Product name and unit are required."})
+            cost = decimal_value(
+                request.data.get("production_cost_ugx", "0"),
+                "production_cost_ugx",
+            )
+            livestock_id = request.data.get("livestock_asset_id")
+            livestock = (
+                LivestockFinanceAsset.objects.filter(pk=livestock_id).first()
+                if livestock_id
+                else None
+            )
+            inventory_item_id = request.data.get("inventory_item_id")
+            inventory_item = (
+                PurchasingItem.objects.filter(pk=inventory_item_id).first()
+                if inventory_item_id
+                else None
+            )
+            row = FarmProductionRecord.objects.create(
+                production_date=parse_date_or_today(
+                    request.data.get("production_date"),
+                    "production_date",
+                ),
+                product_name=product_name,
+                quantity=quantity,
+                unit=unit,
+                livestock_asset=livestock,
+                inventory_item=inventory_item,
+                production_cost_ugx=cost,
+                notes=str(request.data.get("notes", "")).strip(),
+                created_by=request.user,
+            )
+            settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+            if cost and inventory_item and settings_obj:
+                entry = create_journal_entry(
+                    source_type="farm_production",
+                    source_id=row.pk,
+                    entry_date=row.production_date,
+                    memo=f"Farm production: {row.product_name}",
+                    actor=request.user,
+                    entries=[
+                        (settings_obj.inventory_account, cost, ZERO, "Farm product inventory"),
+                        (settings_obj.expense_account, ZERO, cost, "Farm production cost"),
+                    ],
+                )
+                row.journal_entry = entry
+                row.save(update_fields=("journal_entry",))
+            return Response(
+                {"id": row.pk, "product_name": row.product_name, "quantity": str(row.quantity)},
+                status=201,
+            )
+        raise ValidationError({"kind": "Choose livestock or production."})
+
+
+class FinancePeriods(FinanceAPIView):
+    def get(self, request):
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "start_date": row.start_date.isoformat(),
+                    "end_date": row.end_date.isoformat(),
+                    "status": row.status,
+                    "closed_by": (
+                        row.closed_by.get_full_name() or row.closed_by.username
+                        if row.closed_by_id
+                        else ""
+                    ),
+                    "closed_at": row.closed_at.isoformat() if row.closed_at else "",
+                }
+                for row in AccountingPeriod.objects.all()
+            ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        action = str(request.data.get("action", "")).strip()
+        if action in ("close", "reopen"):
+            period_id = integer_value(request.data.get("period_id"), "period_id")
+            period = AccountingPeriod.objects.select_for_update().filter(
+                pk=period_id
+            ).first()
+            if not period:
+                raise ValidationError({"period_id": "Accounting period not found."})
+            if action == "close":
+                period.status = AccountingPeriod.Status.CLOSED
+                period.closed_by = request.user
+                period.closed_at = timezone.now()
+            else:
+                period.status = AccountingPeriod.Status.OPEN
+                period.closed_by = None
+                period.closed_at = None
+            period.save(
+                update_fields=("status", "closed_by", "closed_at")
+            )
+            return Response(
+                {
+                    "id": period.pk,
+                    "status": period.status,
+                }
+            )
+        name = str(request.data.get("name", "")).strip()
+        start = parse_date_or_today(
+            request.data.get("start_date"),
+            "start_date",
+        )
+        end = parse_date_or_today(
+            request.data.get("end_date"),
+            "end_date",
+        )
+        if start >= end:
+            raise ValidationError({"end_date": "End date must be after start date."})
+        period = AccountingPeriod.objects.create(
+            name=name or f"{start:%Y-%m}",
+            start_date=start,
+            end_date=end,
+        )
+        return Response(
+            {
+                "id": period.pk,
+                "name": period.name,
+                "start_date": period.start_date.isoformat(),
+                "end_date": period.end_date.isoformat(),
+                "status": period.status,
+            },
+            status=201,
+        )
+
+
+class FinanceEmployees(FinanceAPIView):
+    def get(self, request):
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "employee_number": row.employee_number,
+                    "phone": row.phone,
+                    "email": row.email,
+                    "department": row.department.name if row.department_id else "",
+                    "basic_salary_ugx": str(row.basic_salary_ugx),
+                    "is_active": row.is_active,
+                }
+                for row in FinanceEmployee.objects.select_related("department").all()
+            ]
+        )
+
+    def post(self, request):
+        name = str(request.data.get("name", "")).strip()
+        employee_number = str(request.data.get("employee_number", "")).strip()
+        if not name or not employee_number:
+            raise ValidationError({"detail": "Employee name and number are required."})
+        department_id = request.data.get("department_id")
+        department = (
+            FinanceDepartment.objects.filter(pk=department_id).first()
+            if department_id
+            else None
+        )
+        row = FinanceEmployee.objects.create(
+            name=name,
+            employee_number=employee_number,
+            phone=str(request.data.get("phone", "")).strip(),
+            email=str(request.data.get("email", "")).strip(),
+            department=department,
+            basic_salary_ugx=decimal_value(
+                request.data.get("basic_salary_ugx", "0"),
+                "basic_salary_ugx",
+            ),
+        )
+        return Response(
+            {
+                "id": row.pk,
+                "name": row.name,
+                "employee_number": row.employee_number,
+                "basic_salary_ugx": str(row.basic_salary_ugx),
+                "is_active": row.is_active,
+            },
+            status=201,
+        )
+
+
+class FinanceDepreciation(FinanceAPIView):
+    @transaction.atomic
+    def post(self, request, pk):
+        asset = FixedBusinessAsset.objects.select_for_update().filter(
+            pk=pk,
+            is_active=True,
+        ).first()
+        if not asset:
+            raise ValidationError({"detail": "Fixed asset not found."})
+        if asset.depreciation_method == FixedBusinessAsset.DepreciationMethod.NONE:
+            raise ValidationError({"detail": "This asset is configured with no depreciation."})
+        depreciation_date = parse_date_or_today(
+            request.data.get("depreciation_date"),
+            "depreciation_date",
+        )
+        period_for_date(depreciation_date)
+        monthly = (
+            asset.acquisition_value_ugx
+            - asset.salvage_value_ugx
+        ) / Decimal(asset.useful_life_months)
+        remaining = asset.book_value_ugx(depreciation_date) - asset.salvage_value_ugx
+        amount = min(monthly, remaining)
+        amount = amount.quantize(CENT)
+        if amount <= ZERO:
+            raise ValidationError({"detail": "The asset has reached its salvage value."})
+        existing = FixedAssetDepreciation.objects.filter(
+            asset=asset,
+            depreciation_date=depreciation_date,
+        ).first()
+        if existing:
+            return Response(
+                {"id": existing.pk, "amount_ugx": str(existing.amount_ugx)}
+            )
+        entry = create_journal_entry(
+            source_type="fixed_asset_depreciation",
+            source_id=asset.pk * 10000
+            + depreciation_date.year * 100
+            + depreciation_date.month,
+            entry_date=depreciation_date,
+            memo=f"Depreciation: {asset.name}",
+            actor=request.user,
+            entries=[
+                (
+                    asset.depreciation_expense_account,
+                    amount,
+                    ZERO,
+                    "Depreciation expense",
+                ),
+                (
+                    asset.accumulated_depreciation_account,
+                    ZERO,
+                    amount,
+                    "Accumulated depreciation",
+                ),
+            ],
+        )
+        row = FixedAssetDepreciation.objects.create(
+            asset=asset,
+            depreciation_date=depreciation_date,
+            amount_ugx=amount,
+            journal_entry=entry,
+            created_by=request.user,
+        )
+        return Response(
+            {
+                "id": row.pk,
+                "amount_ugx": str(row.amount_ugx),
+                "book_value_ugx": str(asset.book_value_ugx(depreciation_date)),
+                "journal_reference": entry.reference,
+            },
+            status=201,
+        )
+
+
+class FinanceLiabilityPayment(FinanceAPIView):
+    @transaction.atomic
+    def post(self, request, pk):
+        liability = BusinessLiability.objects.select_for_update().filter(
+            pk=pk,
+            is_active=True,
+        ).first()
+        if not liability:
+            raise ValidationError({"detail": "Liability not found."})
+        amount = decimal_value(
+            request.data.get("amount_ugx"),
+            "amount_ugx",
+            Decimal("0.01"),
+        )
+        if amount > liability.outstanding_ugx():
+            raise ValidationError(
+                {"amount_ugx": "Payment exceeds the outstanding liability."}
+            )
+        cash_account_id = integer_value(
+            request.data.get("cash_account_id"),
+            "cash_account_id",
+        )
+        cash_account = CashFinanceAccount.objects.filter(
+            pk=cash_account_id,
+            is_active=True,
+        ).first()
+        if not cash_account:
+            raise ValidationError({"cash_account_id": "Choose an active financial account."})
+        principal = decimal_value(
+            request.data.get("principal_ugx", amount),
+            "principal_ugx",
+        )
+        interest = decimal_value(
+            request.data.get("interest_ugx", "0"),
+            "interest_ugx",
+        )
+        if principal + interest != amount:
+            raise ValidationError(
+                {"amount_ugx": "Principal plus interest must equal the payment amount."}
+            )
+        payment_date = parse_date_or_today(
+            request.data.get("payment_date"),
+            "payment_date",
+        )
+        period_for_date(payment_date)
+        settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+        expense_account = settings_obj.expense_account if settings_obj else cash_account.finance_account
+        entry = create_journal_entry(
+            source_type="liability_payment",
+            source_id=liability.pk * 1000000
+            + payment_date.toordinal() * 100
+            + LiabilityPayment.objects.filter(liability=liability).count()
+            + 1,
+            entry_date=payment_date,
+            memo=f"Payment for liability {liability.reference}",
+            actor=request.user,
+            entries=[
+                (liability.liability_account, principal, ZERO, "Liability principal"),
+                (
+                    expense_account,
+                    interest,
+                    ZERO,
+                    "Loan interest",
+                ),
+                (
+                    cash_account.finance_account,
+                    ZERO,
+                    amount,
+                    "Liability payment",
+                ),
+            ],
+        )
+        row = LiabilityPayment.objects.create(
+            liability=liability,
+            payment_date=payment_date,
+            amount_ugx=amount,
+            principal_ugx=principal,
+            interest_ugx=interest,
+            cash_account=cash_account,
+            journal_entry=entry,
+            created_by=request.user,
+        )
+        return Response(
+            {
+                "id": row.pk,
+                "amount_ugx": str(row.amount_ugx),
+                "outstanding_ugx": str(liability.outstanding_ugx()),
+                "journal_reference": entry.reference,
+            },
+            status=201,
+        )
+
+
+class FinanceReports(FinanceAPIView):
+    def get(self, request):
+        report = str(request.query_params.get("report", "overview")).strip()
+        start = parse_date_or_today(request.query_params.get("start"), "start")
+        end = parse_date_or_today(request.query_params.get("end"), "end")
+        if start > end:
+            raise ValidationError({"start": "Start date must be before end date."})
+
+        if report == "trial_balance":
+            rows = []
+            for account in FinanceAccount.objects.filter(is_active=True).order_by("code"):
+                lines = JournalLine.objects.filter(
+                    account=account,
+                    entry__entry_date__range=(start, end),
+                ).aggregate(
+                    debit=Sum("debit_ugx"),
+                    credit=Sum("credit_ugx"),
+                )
+                debit = Decimal(lines["debit"] or 0)
+                credit = Decimal(lines["credit"] or 0)
+                if debit or credit:
+                    rows.append(
+                        {
+                            "code": account.code,
+                            "account": account.name,
+                            "type": account.account_type,
+                            "debit": str(debit),
+                            "credit": str(credit),
+                            "balance": str(
+                                debit - credit
+                                if account.account_type in ("asset", "expense")
+                                else credit - debit
+                            ),
+                        }
+                    )
+            return Response(
+                {
+                    "report": report,
+                    "period": {"start": start.isoformat(), "end": end.isoformat()},
+                    "rows": rows,
+                    "total_debit": str(sum((Decimal(row["debit"]) for row in rows), ZERO)),
+                    "total_credit": str(sum((Decimal(row["credit"]) for row in rows), ZERO)),
+                }
+            )
+
+        if report in ("profit_loss", "income_expense"):
+            rows = []
+            for account in FinanceAccount.objects.filter(
+                account_type__in=("income", "expense"),
+                is_active=True,
+            ).order_by("account_type", "code"):
+                lines = JournalLine.objects.filter(
+                    account=account,
+                    entry__entry_date__range=(start, end),
+                ).aggregate(
+                    debit=Sum("debit_ugx"),
+                    credit=Sum("credit_ugx"),
+                )
+                debit = Decimal(lines["debit"] or 0)
+                credit = Decimal(lines["credit"] or 0)
+                amount = credit - debit if account.account_type == "income" else debit - credit
+                if amount:
+                    rows.append(
+                        {
+                            "code": account.code,
+                            "account": account.name,
+                            "type": account.account_type,
+                            "amount": str(amount),
+                        }
+                    )
+            revenue = sum(
+                (
+                    Decimal(row["amount"])
+                    for row in rows
+                    if row["type"] == "income"
+                ),
+                ZERO,
+            )
+            expenses = sum(
+                (
+                    Decimal(row["amount"])
+                    for row in rows
+                    if row["type"] == "expense"
+                ),
+                ZERO,
+            )
+            return Response(
+                {
+                    "report": report,
+                    "period": {"start": start.isoformat(), "end": end.isoformat()},
+                    "rows": rows,
+                    "revenue": str(revenue),
+                    "expenses": str(expenses),
+                    "net_profit": str(revenue - expenses),
+                }
+            )
+
+        if report == "general_ledger":
+            rows = []
+            for line in JournalLine.objects.filter(
+                entry__entry_date__range=(start, end)
+            ).select_related("entry", "account").order_by("entry__entry_date", "entry_id", "id"):
+                rows.append(
+                    {
+                        "date": line.entry.entry_date.isoformat(),
+                        "reference": line.entry.reference,
+                        "source_type": line.entry.source_type,
+                        "source_id": line.entry.source_id,
+                        "account_code": line.account.code,
+                        "account": line.account.name,
+                        "description": line.description,
+                        "debit": str(line.debit_ugx),
+                        "credit": str(line.credit_ugx),
+                    }
+                )
+            return Response(
+                {
+                    "report": report,
+                    "period": {"start": start.isoformat(), "end": end.isoformat()},
+                    "rows": rows,
+                }
+            )
+
+        if report in ("balance_sheet", "cash_flow", "accounts_receivable", "accounts_payable"):
+            overview_response = FinanceOverview().get(request)
+            overview = overview_response.data
+            return Response(
+                {
+                    "report": report,
+                    "period": {"start": start.isoformat(), "end": end.isoformat()},
+                    "cards": overview["cards"],
+                    "rows": [],
+                }
+            )
+
+        return Response(
+            {
+                "report": report,
+                "period": {"start": start.isoformat(), "end": end.isoformat()},
+                "rows": [],
+            }
+        )

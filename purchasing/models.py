@@ -5,7 +5,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 
@@ -1336,6 +1336,692 @@ class InventoryAuditLog(models.Model):
         ordering = ["-created_at", "-id"]
 
 
+class FinanceDepartment(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+    code = models.CharField(max_length=32, unique=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class FinanceExpenseCategory(models.Model):
+    name = models.CharField(max_length=120)
+    code = models.CharField(max_length=32)
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="subcategories",
+    )
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="expense_categories",
+    )
+    account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="expense_categories",
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("code",),
+                name="unique_finance_expense_category_code",
+            )
+        ]
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class AccountingPeriod(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        CLOSED = "closed", "Closed"
+
+    name = models.CharField(max_length=64)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.OPEN,
+    )
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="closed_accounting_periods",
+    )
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("start_date", "end_date"),
+                name="unique_accounting_period_dates",
+            ),
+            models.CheckConstraint(
+                condition=Q(end_date__gt=F("start_date")),
+                name="accounting_period_valid_dates",
+            ),
+        ]
+        ordering = ["-start_date"]
+
+
+class CashFinanceAccount(models.Model):
+    class AccountKind(models.TextChoices):
+        CASH = "cash", "Cash"
+        BANK = "bank", "Bank"
+        MOBILE_MONEY = "mobile_money", "Mobile money"
+        OTHER = "other", "Other"
+
+    name = models.CharField(max_length=120)
+    account_number = models.CharField(max_length=80, blank=True)
+    kind = models.CharField(
+        max_length=16,
+        choices=AccountKind.choices,
+        default=AccountKind.CASH,
+    )
+    finance_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="cash_finance_accounts",
+    )
+    opening_balance_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    opening_balance_date = models.DateField(default=timezone.localdate)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("name",),
+                name="unique_cash_finance_account_name",
+            )
+        ]
+        ordering = ["kind", "name"]
+
+    def balance_ugx(self):
+        result = self.transactions.aggregate(
+            total=Sum("net_ugx")
+        )["total"] or Decimal("0")
+        return (self.opening_balance_ugx + result).quantize(Decimal("0.01"))
+
+
+class CashFinanceTransaction(models.Model):
+    class TransactionType(models.TextChoices):
+        RECEIPT = "receipt", "Receipt"
+        PAYMENT = "payment", "Payment"
+        DEPOSIT = "deposit", "Deposit"
+        WITHDRAWAL = "withdrawal", "Withdrawal"
+        TRANSFER_IN = "transfer_in", "Transfer in"
+        TRANSFER_OUT = "transfer_out", "Transfer out"
+        BANK_CHARGE = "bank_charge", "Bank charge"
+        ADJUSTMENT = "adjustment", "Adjustment"
+
+    account = models.ForeignKey(
+        CashFinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="transactions",
+    )
+    transaction_type = models.CharField(
+        max_length=16,
+        choices=TransactionType.choices,
+    )
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    idempotency_key = models.CharField(
+        max_length=64,
+        unique=True,
+        blank=True,
+    )
+    transaction_date = models.DateField(default=timezone.localdate)
+    description = models.CharField(max_length=240)
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    net_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cash_transactions",
+    )
+    category = models.ForeignKey(
+        FinanceExpenseCategory,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cash_transactions",
+    )
+    related_party = models.CharField(max_length=160, blank=True)
+    attachment_url = models.URLField(max_length=1000, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_finance_cash_transactions",
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cash_transaction",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-transaction_date", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("FTR")
+        super().save(*args, **kwargs)
+
+
+class ManualFinanceTransaction(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        POSTED = "posted", "Posted"
+        VOID = "void", "Voided"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    idempotency_key = models.CharField(max_length=64, unique=True)
+    transaction_date = models.DateField(default=timezone.localdate)
+    description = models.CharField(max_length=240)
+    category = models.CharField(max_length=64)
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    payment_method = models.CharField(max_length=32, default="cash")
+    cash_account = models.ForeignKey(
+        CashFinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="manual_transactions",
+    )
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="manual_transactions",
+    )
+    debit_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="manual_debit_transactions",
+    )
+    credit_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="manual_credit_transactions",
+    )
+    related_party = models.CharField(max_length=160, blank=True)
+    attachment_url = models.URLField(max_length=1000, blank=True)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_manual_finance_transactions",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_manual_finance_transactions",
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="manual_transaction",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-transaction_date", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("FTM")
+        super().save(*args, **kwargs)
+
+
+class FixedBusinessAsset(models.Model):
+    class DepreciationMethod(models.TextChoices):
+        STRAIGHT_LINE = "straight_line", "Straight line"
+        NONE = "none", "No depreciation"
+
+    name = models.CharField(max_length=160)
+    asset_number = models.CharField(max_length=64, unique=True)
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="fixed_assets",
+    )
+    location = models.CharField(max_length=160, blank=True)
+    purchase_date = models.DateField()
+    purchase_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    acquisition_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    useful_life_months = models.PositiveIntegerField(default=60)
+    salvage_value_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    depreciation_method = models.CharField(
+        max_length=16,
+        choices=DepreciationMethod.choices,
+        default=DepreciationMethod.STRAIGHT_LINE,
+    )
+    asset_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="fixed_assets",
+    )
+    accumulated_depreciation_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="accumulated_depreciation_assets",
+    )
+    depreciation_expense_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="depreciation_expense_assets",
+    )
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_fixed_assets",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def acquisition_value_ugx(self):
+        return self.purchase_cost_ugx + self.acquisition_cost_ugx
+
+    def accumulated_depreciation_ugx(self, as_of=None):
+        rows = self.depreciation_records.all()
+        if as_of:
+            rows = rows.filter(depreciation_date__lte=as_of)
+        total = rows.aggregate(total=Sum("amount_ugx"))["total"] or Decimal("0")
+        return Decimal(total).quantize(Decimal("0.01"))
+
+    def book_value_ugx(self, as_of=None):
+        return (
+            self.acquisition_value_ugx
+            - self.accumulated_depreciation_ugx(as_of)
+        ).quantize(Decimal("0.01"))
+
+
+class FixedAssetDepreciation(models.Model):
+    asset = models.ForeignKey(
+        FixedBusinessAsset,
+        on_delete=models.PROTECT,
+        related_name="depreciation_records",
+    )
+    depreciation_date = models.DateField()
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        related_name="asset_depreciation",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="asset_depreciation_records",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("asset", "depreciation_date"),
+                name="unique_asset_monthly_depreciation",
+            )
+        ]
+        ordering = ["-depreciation_date", "-id"]
+
+
+class BusinessLiability(models.Model):
+    class LiabilityKind(models.TextChoices):
+        BANK_LOAN = "bank_loan", "Bank loan"
+        OWNER_LOAN = "owner_loan", "Owner loan"
+        SUPPLIER_DEBT = "supplier_debt", "Supplier debt"
+        SALARY_PAYABLE = "salary_payable", "Salary payable"
+        TAX_PAYABLE = "tax_payable", "Tax payable"
+        OTHER = "other", "Other liability"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    kind = models.CharField(max_length=16, choices=LiabilityKind.choices)
+    name = models.CharField(max_length=160)
+    lender_or_payee = models.CharField(max_length=160, blank=True)
+    principal_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    interest_rate_percent = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        default=0,
+    )
+    liability_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="business_liabilities",
+    )
+    opening_date = models.DateField(default=timezone.localdate)
+    due_date = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_business_liabilities",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-opening_date", "name"]
+
+    def outstanding_ugx(self):
+        paid = (
+            self.payments.aggregate(total=Sum("amount_ugx"))["total"]
+            or Decimal("0")
+        )
+        return (self.principal_ugx - paid).quantize(Decimal("0.01"))
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("LBL")
+        super().save(*args, **kwargs)
+
+
+class LiabilityPayment(models.Model):
+    liability = models.ForeignKey(
+        BusinessLiability,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    principal_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    interest_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    cash_account = models.ForeignKey(
+        CashFinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="liability_payments",
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        related_name="liability_payment",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="liability_payments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class FinanceEmployee(models.Model):
+    name = models.CharField(max_length=160)
+    employee_number = models.CharField(max_length=32, unique=True)
+    phone = models.CharField(max_length=40, blank=True)
+    email = models.EmailField(blank=True)
+    department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="employees",
+    )
+    basic_salary_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+
+class PayrollPeriod(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        APPROVED = "approved", "Approved"
+        PAID = "paid", "Paid"
+        CANCELLED = "cancelled", "Cancelled"
+
+    name = models.CharField(max_length=64)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_payroll_periods",
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="payroll_period",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_payroll_periods",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("start_date", "end_date"),
+                name="unique_payroll_period_dates",
+            )
+        ]
+        ordering = ["-start_date"]
+
+
+class PayrollLine(models.Model):
+    payroll = models.ForeignKey(
+        PayrollPeriod,
+        on_delete=models.CASCADE,
+        related_name="lines",
+    )
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="payroll_lines",
+    )
+    basic_salary_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    allowances_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    overtime_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    deductions_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    paye_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    nssf_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    net_salary_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("payroll", "employee"),
+                name="unique_employee_payroll_period",
+            )
+        ]
+
+
+class LivestockFinanceAsset(models.Model):
+    animal_or_group_name = models.CharField(max_length=160)
+    tag_number = models.CharField(max_length=64, unique=True)
+    animal_type = models.CharField(max_length=80)
+    breed = models.CharField(max_length=80, blank=True)
+    purchase_date = models.DateField()
+    purchase_price_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    acquisition_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    carrying_value_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    asset_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="livestock_assets",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=[
+            ("active", "Active"),
+            ("sold", "Sold"),
+            ("lost", "Lost or deceased"),
+        ],
+        default="active",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="livestock_finance_records",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class FarmProductionRecord(models.Model):
+    production_date = models.DateField(default=timezone.localdate)
+    product_name = models.CharField(max_length=160)
+    quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    unit = models.CharField(max_length=32)
+    livestock_asset = models.ForeignKey(
+        LivestockFinanceAsset,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="production_records",
+    )
+    inventory_item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="farm_production_records",
+    )
+    production_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+    )
+    notes = models.TextField(blank=True)
+    movement = models.OneToOneField(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="farm_production",
+    )
+    journal_entry = models.OneToOneField(
+        "JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="farm_production",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="farm_production_records",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class ExternalOrderIngredient(models.Model):
     order = models.ForeignKey(
         "core.Order",
@@ -1515,6 +2201,14 @@ class JournalEntry(models.Model):
         PAYMENT_REVERSAL = "payment_reversal", "Payment reversal"
         PURCHASE_RETURN = "purchase_return", "Purchase return"
         INVENTORY_MOVEMENT = "inventory_movement", "Inventory movement"
+        MANUAL_TRANSACTION = "manual_transaction", "Manual transaction"
+        CASH_TRANSACTION = "cash_transaction", "Cash transaction"
+        FIXED_ASSET_PURCHASE = "fixed_asset_purchase", "Fixed asset purchase"
+        FIXED_ASSET_DEPRECIATION = "fixed_asset_depreciation", "Fixed asset depreciation"
+        LIABILITY_PAYMENT = "liability_payment", "Liability payment"
+        PAYROLL = "payroll", "Payroll"
+        LIVESTOCK_PURCHASE = "livestock_purchase", "Livestock purchase"
+        FARM_PRODUCTION = "farm_production", "Farm production"
 
     reference = models.CharField(max_length=32, unique=True, editable=False)
     source_type = models.CharField(max_length=24, choices=SourceType.choices)
