@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 
 from .chat_api_views import (
     ChatCodeRequest,
@@ -71,6 +71,7 @@ from .review_api_views import (
 )
 
 urlpatterns = [
+    path("staff/purchasing/", include("purchasing.api_urls")),
     path("auth/token/", StaffLogin.as_view(), name="staff_api_login"),
     path("auth/logout/", StaffLogout.as_view(), name="staff_api_logout"),
     path(

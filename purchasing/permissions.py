@@ -1,0 +1,29 @@
+from rest_framework.permissions import BasePermission
+
+from core.models import StaffProfile
+
+MANAGER = "Purchasing Manager"
+PROCUREMENT = "Procurement Officer"
+STOREKEEPER = "Storekeeper"
+ACCOUNTANT = "Purchasing Accountant"
+
+PURCHASING_ROLES = (MANAGER, PROCUREMENT, STOREKEEPER, ACCOUNTANT)
+READ_ROLES = PURCHASING_ROLES
+
+
+class PurchasingRolePermission(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not user.is_staff:
+            return False
+        if user.is_superuser:
+            return True
+        if StaffProfile.objects.filter(
+            user=user, must_change_password=True
+        ).exists():
+            return False
+        roles_by_method = getattr(view, "roles_by_method", {})
+        allowed_roles = roles_by_method.get(
+            request.method, getattr(view, "required_roles", READ_ROLES)
+        )
+        return user.groups.filter(name__in=allowed_roles).exists()

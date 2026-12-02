@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -11,6 +12,15 @@ class Category(models.Model):
     name = models.CharField(max_length=80, unique=True)
     slug = models.SlugField(max_length=90, unique=True, blank=True)
     description = models.CharField(max_length=240, blank=True)
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="children",
+    )
+    image_url = models.URLField(max_length=1000, blank=True)
+    icon = models.CharField(max_length=40, blank=True)
     sort_order = models.PositiveSmallIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
@@ -28,6 +38,12 @@ class Category(models.Model):
 
 
 class Product(models.Model):
+    class ProductType(models.TextChoices):
+        SELLABLE = "sellable", "Sellable Product"
+        INVENTORY = "inventory", "Inventory Item"
+        SERVICE = "service", "Service"
+        COMPOSITE = "composite", "Composite Product"
+
     name = models.CharField(max_length=120)
     slug = models.SlugField(max_length=130, unique=True, blank=True)
     category = models.ForeignKey(
@@ -35,6 +51,48 @@ class Product(models.Model):
     )
     description = models.TextField(blank=True)
     price_ugx = models.PositiveIntegerField(validators=[MinValueValidator(0)])
+    sku = models.CharField(max_length=48, blank=True)
+    barcode = models.CharField(max_length=64, blank=True)
+    purchase_cost_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    product_type = models.CharField(
+        max_length=12,
+        choices=ProductType.choices,
+        default=ProductType.SELLABLE,
+    )
+    unit_of_measure = models.CharField(max_length=32, default="piece")
+    track_stock = models.BooleanField(default=False)
+    allow_sales = models.BooleanField(default=True)
+    allow_purchase = models.BooleanField(default=True)
+    recipe_enabled = models.BooleanField(default=False)
+    batch_tracking = models.BooleanField(default=False)
+    expiry_tracking = models.BooleanField(default=False)
+    minimum_stock_level = models.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    preferred_supplier = models.ForeignKey(
+        "purchasing.Supplier",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preferred_products",
+    )
+    default_purchase_unit = models.CharField(max_length=32, blank=True)
+    default_consumption_unit = models.CharField(max_length=32, blank=True)
+    default_selling_unit = models.CharField(max_length=32, blank=True)
+    stock_deduction_stage = models.CharField(
+        max_length=12,
+        choices=[
+            ("confirmed", "When confirmed"),
+            ("prepared", "When prepared"),
+            ("completed", "When completed"),
+        ],
+        default="completed",
+    )
     image_url = models.URLField(max_length=1000, blank=True)
     image_public_id = models.CharField(max_length=255, blank=True)
     is_available = models.BooleanField(default=True)

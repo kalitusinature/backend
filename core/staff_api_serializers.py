@@ -252,7 +252,17 @@ class StaffStatusSerializer(serializers.Serializer):
 class StaffCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = Category
-        fields = ("id", "name", "slug", "description", "sort_order", "is_active")
+        fields = (
+            "id",
+            "name",
+            "slug",
+            "description",
+            "parent",
+            "image_url",
+            "icon",
+            "sort_order",
+            "is_active",
+        )
 
 
 class LodgeImageSerializer(serializers.ModelSerializer):
@@ -469,10 +479,27 @@ class StaffProductSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "slug",
+            "sku",
+            "barcode",
             "category_id",
             "category_name",
             "description",
             "price_ugx",
+            "purchase_cost_ugx",
+            "product_type",
+            "unit_of_measure",
+            "track_stock",
+            "allow_sales",
+            "allow_purchase",
+            "recipe_enabled",
+            "batch_tracking",
+            "expiry_tracking",
+            "minimum_stock_level",
+            "preferred_supplier",
+            "default_purchase_unit",
+            "default_consumption_unit",
+            "default_selling_unit",
+            "stock_deduction_stage",
             "image_url",
             "image_file",
             "is_available",

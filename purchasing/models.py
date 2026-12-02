@@ -1,0 +1,1217 @@
+import uuid
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
+from django.db import models
+from django.db.models import F, Q
+from django.utils import timezone
+
+
+class SupplierCategory(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name_plural = "supplier categories"
+
+    def __str__(self):
+        return self.name
+
+
+class Supplier(models.Model):
+    name = models.CharField(max_length=160)
+    contact_person = models.CharField(max_length=120, blank=True)
+    phone = models.CharField(max_length=40, blank=True)
+    email = models.EmailField(blank=True)
+    address = models.TextField(blank=True)
+    tin = models.CharField(max_length=40, blank=True)
+    category = models.ForeignKey(
+        SupplierCategory,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="suppliers",
+    )
+    products = models.ManyToManyField("PurchasingItem", blank=True, related_name="suppliers")
+    payment_terms = models.CharField(max_length=120, blank=True)
+    payment_details = models.TextField(blank=True)
+    notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_suppliers",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+
+    def __str__(self):
+        return self.name
+
+
+class FinanceAccount(models.Model):
+    class AccountType(models.TextChoices):
+        ASSET = "asset", "Asset"
+        LIABILITY = "liability", "Liability"
+        EQUITY = "equity", "Equity"
+        INCOME = "income", "Income"
+        EXPENSE = "expense", "Expense"
+
+    code = models.CharField(max_length=12, unique=True)
+    name = models.CharField(max_length=120, unique=True)
+    account_type = models.CharField(max_length=12, choices=AccountType.choices)
+    is_active = models.BooleanField(default=True)
+    is_system = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["code"]
+
+    def __str__(self):
+        return f"{self.code} — {self.name}"
+
+
+class PurchasingSettings(models.Model):
+    approval_threshold_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    inventory_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    grni_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    payable_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    cash_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    bank_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    expense_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    tax_asset_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+
+class PurchasingItem(models.Model):
+    class ItemType(models.TextChoices):
+        STOCK = "stock", "Inventory item"
+        SERVICE = "service", "Non-stock service"
+
+    name = models.CharField(max_length=160)
+    sku = models.CharField(max_length=48, blank=True, unique=True, null=True)
+    category = models.CharField(max_length=80, blank=True)
+    item_type = models.CharField(
+        max_length=12, choices=ItemType.choices, default=ItemType.STOCK
+    )
+    unit_of_measure = models.CharField(max_length=32, default="each")
+    linked_menu_product = models.ForeignKey(
+        "core.Product",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="purchasing_items",
+    )
+    expense_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="purchasing_items",
+    )
+    quantity_on_hand = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    average_unit_cost_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    reorder_level = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity_on_hand__gte=0),
+                name="purchasing_item_nonnegative_stock",
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+def new_reference(prefix):
+    return f"{prefix}-{timezone.localdate():%y%m%d}-{uuid.uuid4().hex[:8].upper()}"
+
+
+class PurchaseOrder(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        PENDING_APPROVAL = "pending_approval", "Pending approval"
+        REJECTED = "rejected", "Rejected"
+        APPROVED = "approved", "Approved"
+        ORDERED = "ordered", "Ordered"
+        PARTIALLY_RECEIVED = "partially_received", "Partially received"
+        FULLY_RECEIVED = "fully_received", "Fully received"
+        CANCELLED = "cancelled", "Cancelled"
+
+    number = models.CharField(max_length=24, unique=True, editable=False)
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="purchase_orders"
+    )
+    order_date = models.DateField(default=timezone.localdate)
+    expected_delivery_date = models.DateField(null=True, blank=True)
+    delivery_location = models.CharField(max_length=160, blank=True)
+    notes = models.TextField(blank=True)
+    status = models.CharField(
+        max_length=24, choices=Status.choices, default=Status.DRAFT, db_index=True
+    )
+    total_amount_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_purchase_orders",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            self.number = new_reference("PO")
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.number
+
+
+class PurchaseOrderLine(models.Model):
+    purchase_order = models.ForeignKey(
+        PurchaseOrder, on_delete=models.CASCADE, related_name="items"
+    )
+    item = models.ForeignKey(
+        PurchasingItem, on_delete=models.PROTECT, related_name="purchase_order_lines"
+    )
+    description = models.CharField(max_length=200, blank=True)
+    quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))]
+    )
+    unit_of_measure = models.CharField(max_length=32)
+    unit_price_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, validators=[MinValueValidator(0)]
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    tax_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    line_total_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    received_quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(discount_percent__lte=100),
+                name="purchase_line_discount_max_100",
+            ),
+            models.CheckConstraint(
+                condition=Q(tax_percent__lte=100),
+                name="purchase_line_tax_max_100",
+            ),
+        ]
+
+    def calculate_total(self):
+        subtotal = self.quantity * self.unit_price_ugx
+        discounted = subtotal * (1 - self.discount_percent / 100)
+        return (discounted * (1 + self.tax_percent / 100)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+
+class PurchaseApproval(models.Model):
+    class Decision(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    purchase_order = models.ForeignKey(
+        PurchaseOrder, on_delete=models.CASCADE, related_name="approvals"
+    )
+    decision = models.CharField(max_length=12, choices=Decision.choices)
+    notes = models.TextField(blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    decided_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-decided_at", "-pk"]
+
+
+class GoodsReceipt(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        CONFIRMED = "confirmed", "Confirmed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    number = models.CharField(max_length=24, unique=True, editable=False)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder, on_delete=models.PROTECT, related_name="receipts"
+    )
+    received_date = models.DateField(default=timezone.localdate)
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.DRAFT, db_index=True
+    )
+    delivery_notes = models.TextField(blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            self.number = new_reference("GR")
+        super().save(*args, **kwargs)
+
+
+class GoodsReceiptLine(models.Model):
+    receipt = models.ForeignKey(
+        GoodsReceipt, on_delete=models.CASCADE, related_name="items"
+    )
+    purchase_order_line = models.ForeignKey(
+        PurchaseOrderLine, on_delete=models.PROTECT, related_name="receipt_items"
+    )
+    quantity_received = models.DecimalField(
+        max_digits=14, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))]
+    )
+    quantity_rejected = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    unit_cost_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, validators=[MinValueValidator(0)]
+    )
+    batch_number = models.CharField(max_length=80, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity_rejected__lte=F("quantity_received")),
+                name="goods_receipt_rejected_not_over_received",
+            )
+        ]
+
+    @property
+    def accepted_quantity(self):
+        return self.quantity_received - self.quantity_rejected
+
+
+class SupplierInvoice(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        UNPAID = "unpaid", "Unpaid"
+        PARTIALLY_PAID = "partially_paid", "Partially paid"
+        PAID = "paid", "Paid"
+        OVERDUE = "overdue", "Overdue"
+        CANCELLED = "cancelled", "Cancelled"
+
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="invoices"
+    )
+    supplier_invoice_number = models.CharField(max_length=80)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invoices",
+    )
+    goods_receipts = models.ManyToManyField(
+        GoodsReceipt, blank=True, related_name="supplier_invoices"
+    )
+    invoice_date = models.DateField()
+    due_date = models.DateField(null=True, blank=True)
+    subtotal_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    discount_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    tax_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    total_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.DRAFT, db_index=True
+    )
+    attachment = models.FileField(
+        upload_to="purchasing/supplier-invoices/", blank=True, null=True
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_supplier_invoices",
+    )
+    posted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-invoice_date", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("supplier", "supplier_invoice_number"),
+                name="unique_supplier_invoice_number",
+            ),
+            models.CheckConstraint(
+                condition=Q(total_ugx__gte=0),
+                name="supplier_invoice_nonnegative_total",
+            ),
+        ]
+
+    def __str__(self):
+        return self.supplier_invoice_number
+
+
+class SupplierInvoiceLine(models.Model):
+    invoice = models.ForeignKey(
+        SupplierInvoice, on_delete=models.CASCADE, related_name="items"
+    )
+    item = models.ForeignKey(
+        PurchasingItem, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    description = models.CharField(max_length=200)
+    quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))]
+    )
+    unit_of_measure = models.CharField(max_length=32)
+    unit_price_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, validators=[MinValueValidator(0)]
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    tax_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    subtotal_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    discount_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    tax_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    line_total_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+
+
+class SupplierPayment(models.Model):
+    class Method(models.TextChoices):
+        CASH = "cash", "Cash"
+        MTN = "mtn_mobile_money", "MTN Mobile Money"
+        AIRTEL = "airtel_money", "Airtel Money"
+        BANK = "bank_transfer", "Bank transfer"
+        CARD = "card", "Card"
+        OTHER = "other", "Other"
+
+    number = models.CharField(max_length=24, unique=True, editable=False)
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="payments"
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+    )
+    method = models.CharField(max_length=24, choices=Method.choices)
+    transaction_reference = models.CharField(max_length=100, blank=True)
+    payment_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="supplier_payments"
+    )
+    notes = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    reversal_reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            self.number = new_reference("PAY")
+        super().save(*args, **kwargs)
+
+
+class PaymentAllocation(models.Model):
+    payment = models.ForeignKey(
+        SupplierPayment, on_delete=models.PROTECT, related_name="allocations"
+    )
+    invoice = models.ForeignKey(
+        SupplierInvoice, on_delete=models.PROTECT, related_name="payment_allocations"
+    )
+    amount_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("payment", "invoice"), name="unique_supplier_payment_allocation"
+            )
+        ]
+
+
+class PurchaseReturn(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        POSTED = "posted", "Posted"
+        CANCELLED = "cancelled", "Cancelled"
+
+    number = models.CharField(max_length=24, unique=True, editable=False)
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="returns"
+    )
+    purchase_order = models.ForeignKey(
+        PurchaseOrder, on_delete=models.PROTECT, related_name="returns"
+    )
+    invoice = models.ForeignKey(
+        "SupplierInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="purchase_returns",
+    )
+    return_date = models.DateField(default=timezone.localdate)
+    reason = models.TextField()
+    authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.DRAFT
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            self.number = new_reference("RET")
+        super().save(*args, **kwargs)
+
+
+class PurchaseReturnLine(models.Model):
+    purchase_return = models.ForeignKey(
+        PurchaseReturn, on_delete=models.CASCADE, related_name="items"
+    )
+    goods_receipt_line = models.ForeignKey(
+        GoodsReceiptLine, on_delete=models.PROTECT, related_name="return_items"
+    )
+    quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))]
+    )
+    amount_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+
+
+class SupplierCreditNote(models.Model):
+    number = models.CharField(max_length=80)
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="credit_notes"
+    )
+    purchase_return = models.OneToOneField(
+        PurchaseReturn, on_delete=models.PROTECT, related_name="credit_note"
+    )
+    invoice = models.ForeignKey(
+        SupplierInvoice,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="credit_notes",
+    )
+    amount_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("supplier", "number"), name="unique_supplier_credit_note"
+            )
+        ]
+
+
+class UnitOfMeasure(models.Model):
+    code = models.CharField(max_length=32, unique=True)
+    name = models.CharField(max_length=64)
+    unit_type = models.CharField(
+        max_length=16,
+        choices=[
+            ("weight", "Weight"),
+            ("volume", "Volume"),
+            ("quantity", "Quantity"),
+        ],
+        default="quantity",
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["unit_type", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class UnitConversion(models.Model):
+    from_unit = models.ForeignKey(
+        UnitOfMeasure,
+        on_delete=models.PROTECT,
+        related_name="outgoing_conversions",
+    )
+    to_unit = models.ForeignKey(
+        UnitOfMeasure,
+        on_delete=models.PROTECT,
+        related_name="incoming_conversions",
+    )
+    factor = models.DecimalField(
+        max_digits=20,
+        decimal_places=9,
+        validators=[MinValueValidator(Decimal("0.000000001"))],
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("from_unit", "to_unit"),
+                name="unique_inventory_unit_conversion",
+            )
+        ]
+
+
+class InventoryLocation(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+    code = models.CharField(max_length=32, unique=True)
+    location_type = models.CharField(
+        max_length=24,
+        choices=[
+            ("store", "Main store"),
+            ("kitchen", "Kitchen"),
+            ("restaurant", "Restaurant"),
+            ("department", "Department"),
+        ],
+        default="store",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class InventoryStockBalance(models.Model):
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="inventory_balances",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_balances",
+    )
+    quantity_on_hand = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    average_unit_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("item", "location"),
+                name="unique_item_location_stock_balance",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity_on_hand__gte=0),
+                name="inventory_balance_nonnegative",
+            ),
+        ]
+
+
+class InventoryStockBatch(models.Model):
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="inventory_batches",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_batches",
+    )
+    batch_number = models.CharField(max_length=80)
+    production_date = models.DateField(null=True, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    quantity_remaining = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    unit_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_batches",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["expiry_date", "received_at", "id"]
+
+
+class InventoryStockMovementQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValidationError(
+            "Posted inventory movements cannot be deleted; post a reversal or adjustment."
+        )
+
+
+class InventoryStockMovement(models.Model):
+    class MovementType(models.TextChoices):
+        OPENING = "opening", "Opening Stock"
+        RECEIPT = "receipt", "Supplier Purchase Received"
+        SALES = "sales", "Restaurant Sales Consumption"
+        INTERNAL = "internal", "Internal Usage"
+        ACCOMMODATION = "accommodation", "Accommodation Consumption"
+        TRANSFER_IN = "transfer_in", "Stock Transfer In"
+        TRANSFER_OUT = "transfer_out", "Stock Transfer Out"
+        ADJUSTMENT = "adjustment", "Stock Adjustment"
+        POSITIVE_ADJUSTMENT = "positive_adjustment", "Positive Adjustment"
+        NEGATIVE_ADJUSTMENT = "negative_adjustment", "Negative Adjustment"
+        PHYSICAL_CORRECTION = "physical_correction", "Physical Stock Correction"
+        LOSS = "loss", "Stock Loss"
+        RETURN = "return", "Stock Return"
+        CUSTOMER_RETURN = "customer_return", "Customer Return"
+        PURCHASE_RETURN = "purchase_return", "Supplier Purchase Return"
+        STOCK_INCREASE = "stock_increase", "Approved Stock Increase"
+        ISSUE = "issue", "Other Authorized Issues"
+        DAMAGED = "damaged", "Damaged Stock"
+        EXPIRED = "expired", "Expired Stock"
+        SPOILAGE = "spoilage", "Spoilage"
+        THEFT = "theft", "Theft"
+        MISSING = "missing", "Missing Stock"
+        WASTAGE = "wastage", "Preparation Wastage"
+        CORRECTION = "correction", "Correction"
+        REVERSAL = "reversal", "Reversal"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="inventory_movements",
+    )
+    consumed_product = models.ForeignKey(
+        "core.Product",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inventory_consumption_movements",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_movements",
+    )
+    movement_type = models.CharField(max_length=24, choices=MovementType.choices)
+    quantity_in = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    quantity_out = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    previous_balance = models.DecimalField(max_digits=18, decimal_places=3)
+    new_balance = models.DecimalField(max_digits=18, decimal_places=3)
+    unit_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    total_value_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    source_type = models.CharField(max_length=32, blank=True)
+    source_id = models.CharField(max_length=64, blank=True)
+    idempotency_key = models.CharField(max_length=64, blank=True)
+    department = models.CharField(max_length=120, blank=True)
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    batch = models.ForeignKey(
+        InventoryStockBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
+    reason = models.CharField(max_length=240, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_movements",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_inventory_movements",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    objects = InventoryStockMovementQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("idempotency_key",),
+                condition=~Q(idempotency_key=""),
+                name="unique_inventory_movement_idempotency_key",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("STM")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Posted inventory movements cannot be deleted; post a reversal or adjustment."
+        )
+
+
+class InventoryStockTransfer(models.Model):
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    item = models.ForeignKey(
+        PurchasingItem, on_delete=models.PROTECT, related_name="stock_transfers"
+    )
+    source_location = models.ForeignKey(
+        InventoryLocation, on_delete=models.PROTECT, related_name="transfers_out"
+    )
+    destination_location = models.ForeignKey(
+        InventoryLocation, on_delete=models.PROTECT, related_name="transfers_in"
+    )
+    quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    unit_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    source_movement = models.OneToOneField(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        related_name="transfer_source",
+    )
+    destination_movement = models.OneToOneField(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        related_name="transfer_destination",
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_transfers",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("TRF")
+        super().save(*args, **kwargs)
+
+
+class InventoryCustomerReturn(models.Model):
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    idempotency_key = models.CharField(max_length=64, unique=True)
+    item = models.ForeignKey(
+        PurchasingItem, on_delete=models.PROTECT, related_name="customer_returns"
+    )
+    location = models.ForeignKey(
+        InventoryLocation, on_delete=models.PROTECT, related_name="customer_returns"
+    )
+    quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    unit_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    source_reference = models.CharField(max_length=100, blank=True)
+    reason = models.CharField(max_length=240)
+    approved_for_resale = models.BooleanField(default=False)
+    movement = models.OneToOneField(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        related_name="customer_return",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_customer_returns",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="approved_inventory_customer_returns",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("CRN")
+        super().save(*args, **kwargs)
+
+
+class Recipe(models.Model):
+    product = models.OneToOneField(
+        "core.Product",
+        on_delete=models.CASCADE,
+        related_name="inventory_recipe",
+    )
+    preparation_instructions = models.TextField(blank=True)
+    serving_size = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        default=1,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    wastage_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class RecipeIngredient(models.Model):
+    recipe = models.ForeignKey(
+        Recipe,
+        on_delete=models.CASCADE,
+        related_name="ingredients",
+    )
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="recipe_ingredients",
+    )
+    quantity = models.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    unit_of_measure = models.CharField(max_length=32)
+    wastage_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("recipe", "item"),
+                name="unique_recipe_inventory_item",
+            )
+        ]
+
+
+class StockDeduction(models.Model):
+    order = models.ForeignKey(
+        "core.Order",
+        on_delete=models.PROTECT,
+        related_name="inventory_deductions",
+    )
+    status_at_deduction = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("order", "status_at_deduction"),
+                name="unique_order_inventory_deduction",
+            )
+        ]
+
+
+class StockLossRecord(models.Model):
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="loss_records",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="loss_records",
+    )
+    quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    reason = models.CharField(max_length=32)
+    department = models.CharField(max_length=120, blank=True)
+    unit_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    total_value_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    notes = models.TextField(blank=True)
+    support_document_url = models.URLField(max_length=1000, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="recorded_stock_losses",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_stock_losses",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class StockAdjustmentRecord(models.Model):
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="adjustment_records",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="adjustment_records",
+    )
+    system_quantity = models.DecimalField(max_digits=18, decimal_places=3)
+    actual_quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(0)],
+    )
+    difference = models.DecimalField(max_digits=18, decimal_places=3)
+    reason = models.CharField(max_length=32)
+    notes = models.TextField(blank=True)
+    adjusted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="stock_adjustments",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_stock_adjustments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class InventoryAuditLog(models.Model):
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_audit_logs",
+    )
+    action = models.CharField(max_length=64)
+    object_type = models.CharField(max_length=64)
+    object_id = models.CharField(max_length=64)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class StockMovement(models.Model):
+    class MovementType(models.TextChoices):
+        RECEIPT = "receipt", "Goods received"
+        RETURN = "return", "Purchase return"
+
+    item = models.ForeignKey(
+        PurchasingItem, on_delete=models.PROTECT, related_name="stock_movements"
+    )
+    movement_type = models.CharField(max_length=12, choices=MovementType.choices)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    unit_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    receipt_line = models.OneToOneField(
+        GoodsReceiptLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_movement",
+    )
+    return_line = models.OneToOneField(
+        PurchaseReturnLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_movement",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name="stock_movement_positive_quantity",
+            )
+        ]
+
+
+class JournalEntry(models.Model):
+    class SourceType(models.TextChoices):
+        GOODS_RECEIPT = "goods_receipt", "Goods receipt"
+        SUPPLIER_INVOICE = "supplier_invoice", "Supplier invoice"
+        SUPPLIER_PAYMENT = "supplier_payment", "Supplier payment"
+        PAYMENT_REVERSAL = "payment_reversal", "Payment reversal"
+        PURCHASE_RETURN = "purchase_return", "Purchase return"
+        INVENTORY_MOVEMENT = "inventory_movement", "Inventory movement"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    source_type = models.CharField(max_length=24, choices=SourceType.choices)
+    source_id = models.PositiveBigIntegerField()
+    entry_date = models.DateField(default=timezone.localdate)
+    memo = models.CharField(max_length=240)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    reversal_of = models.OneToOneField(
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="reversal"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("source_type", "source_id"),
+                name="unique_journal_source",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("JE")
+        super().save(*args, **kwargs)
+
+
+class JournalLine(models.Model):
+    entry = models.ForeignKey(
+        JournalEntry, on_delete=models.PROTECT, related_name="lines"
+    )
+    account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="journal_lines"
+    )
+    description = models.CharField(max_length=200, blank=True)
+    debit_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    credit_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(debit_ugx__gt=0, credit_ugx=0)
+                    | Q(credit_ugx__gt=0, debit_ugx=0)
+                ),
+                name="journal_line_exactly_one_side",
+            )
+        ]
+
+
+class PurchaseAuditLog(models.Model):
+    object_type = models.CharField(max_length=32)
+    object_id = models.PositiveBigIntegerField()
+    action = models.CharField(max_length=40)
+    details = models.JSONField(default=dict, blank=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]

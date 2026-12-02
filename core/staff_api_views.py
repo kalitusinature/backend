@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, password_validation
@@ -557,6 +558,109 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
     serializer_class = StaffOrderUpdateSerializer
     http_method_names = ("patch", "options", "head")
 
+    def _deduct_inventory_once(self, order):
+        stage_status = {
+            "confirmed": Order.Status.ACCEPTED,
+            "prepared": Order.Status.PREPARING,
+            "completed": Order.Status.COMPLETED,
+        }
+        from purchasing.models import (
+            InventoryLocation,
+            InventoryStockBalance,
+            InventoryStockMovement,
+            PurchasingItem,
+            StockDeduction,
+        )
+        from purchasing.services import post_inventory_movement
+
+        if order.status not in (
+            Order.Status.ACCEPTED,
+            Order.Status.PREPARING,
+            Order.Status.COMPLETED,
+        ):
+            return
+        _, created = StockDeduction.objects.get_or_create(
+            order=order,
+            status_at_deduction=order.status,
+        )
+        if not created:
+            return
+        location, _ = InventoryLocation.objects.get_or_create(
+            code="MAIN",
+            defaults={"name": "Main Store", "location_type": "store"},
+        )
+        for order_item in order.items.select_related("product").all():
+            product = order_item.product
+            if not product or not product.track_stock:
+                continue
+            expected_stage = stage_status.get(product.stock_deduction_stage)
+            if expected_stage != order.status:
+                continue
+            if product.product_type == Product.ProductType.COMPOSITE:
+                recipe = getattr(product, "inventory_recipe", None)
+                if not recipe:
+                    continue
+                for ingredient in recipe.ingredients.select_related("item"):
+                    quantity = ingredient.quantity * Decimal(order_item.quantity)
+                    quantity *= Decimal("1") + ingredient.wastage_percent / Decimal("100")
+                    balance = InventoryStockBalance.objects.filter(
+                        item=ingredient.item, location=location
+                    ).first()
+                    post_inventory_movement(
+                        item=ingredient.item,
+                        location=location,
+                        movement_type=(
+                            InventoryStockMovement.MovementType.ACCOMMODATION
+                            if order.order_type == Order.OrderType.LODGE
+                            else InventoryStockMovement.MovementType.SALES
+                        ),
+                        quantity_out=quantity,
+                        unit_cost_ugx=(
+                            balance.average_unit_cost_ugx
+                            if balance
+                            else ingredient.item.average_unit_cost_ugx
+                        ),
+                        reason=f"Recipe consumption for order {order.number}",
+                        actor=self.request.user,
+                        source_type="order",
+                        source_id=str(order.id),
+                        idempotency_key=(
+                            f"order:{order.id}:{order_item.id}:{ingredient.item_id}"
+                        ),
+                        consumed_product=product,
+                        department=order.order_type,
+                    )
+            else:
+                purchasing_item = PurchasingItem.objects.filter(
+                    linked_menu_product=product
+                ).first()
+                if purchasing_item:
+                    balance = InventoryStockBalance.objects.filter(
+                        item=purchasing_item, location=location
+                    ).first()
+                    post_inventory_movement(
+                        item=purchasing_item,
+                        location=location,
+                        movement_type=(
+                            InventoryStockMovement.MovementType.ACCOMMODATION
+                            if order.order_type == Order.OrderType.LODGE
+                            else InventoryStockMovement.MovementType.SALES
+                        ),
+                        quantity_out=Decimal(order_item.quantity),
+                        unit_cost_ugx=(
+                            balance.average_unit_cost_ugx
+                            if balance
+                            else purchasing_item.average_unit_cost_ugx
+                        ),
+                        reason=f"Direct sale for order {order.number}",
+                        actor=self.request.user,
+                        source_type="order",
+                        source_id=str(order.id),
+                        idempotency_key=f"order:{order.id}:{order_item.id}:{purchasing_item.id}",
+                        consumed_product=product,
+                        department=order.order_type,
+                    )
+
     @transaction.atomic
     def update(self, request, *args, **kwargs):
         return super().update(request, *args, **kwargs)
@@ -566,6 +670,8 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
         previous_status = order.status
         previous_payment_status = order.payment_status
         updated = serializer.save()
+        if updated.status != previous_status:
+            self._deduct_inventory_once(updated)
         if (
             updated.status != previous_status
             or updated.payment_status != previous_payment_status

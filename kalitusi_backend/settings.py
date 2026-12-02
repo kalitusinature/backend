@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "rest_framework",
     "core.apps.CoreConfig",
+    "purchasing.apps.PurchasingConfig",
 ]
 
 MIDDLEWARE = [
