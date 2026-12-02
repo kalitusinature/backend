@@ -481,6 +481,9 @@ class StaffOrderList(StaffApiMixin, generics.ListAPIView):
         queryset = Order.objects.filter(archived_at__isnull=True).prefetch_related(
             "items", "payments"
         )
+        queryset = queryset.exclude(
+            order_type=Order.OrderType.EXTERNAL_BUSINESS
+        )
         status_filter = self.request.query_params.get("status")
         if status_filter and status_filter != "all":
             if status_filter not in Order.Status.values:

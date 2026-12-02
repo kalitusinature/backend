@@ -3,7 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 from django.utils import timezone
@@ -100,6 +100,34 @@ class PurchasingSettings(models.Model):
     )
     tax_asset_account = models.ForeignKey(
         FinanceAccount, on_delete=models.PROTECT, related_name="+"
+    )
+    cogs_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    sales_revenue_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    accounts_receivable_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    sales_tax_liability_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
     )
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1306,6 +1334,140 @@ class InventoryAuditLog(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+class ExternalOrderIngredient(models.Model):
+    order = models.ForeignKey(
+        "core.Order",
+        on_delete=models.PROTECT,
+        related_name="external_ingredients",
+    )
+    order_item = models.ForeignKey(
+        "core.OrderItem",
+        on_delete=models.PROTECT,
+        related_name="external_ingredients",
+    )
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="external_order_requirements",
+    )
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="external_order_requirements",
+    )
+    required_quantity = models.DecimalField(max_digits=18, decimal_places=3)
+    reserved_quantity = models.DecimalField(
+        max_digits=18, decimal_places=3, default=0
+    )
+    consumed_quantity = models.DecimalField(
+        max_digits=18, decimal_places=3, default=0
+    )
+    unit_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    total_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    recipe_snapshot = models.JSONField(default=dict)
+    movement = models.OneToOneField(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="external_order_ingredient",
+    )
+
+    class Meta:
+        ordering = ["item__name", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("order_item", "item"),
+                name="unique_external_order_item_ingredient",
+            ),
+            models.CheckConstraint(
+                condition=Q(required_quantity__gt=0),
+                name="external_order_ingredient_required_positive",
+            ),
+        ]
+
+
+class ExternalOrderDelivery(models.Model):
+    class Status(models.TextChoices):
+        DISPATCHED = "dispatched", "Dispatched"
+        DELIVERED = "delivered", "Delivered"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    order = models.ForeignKey(
+        "core.Order",
+        on_delete=models.PROTECT,
+        related_name="external_deliveries",
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.DISPATCHED
+    )
+    delivery_date = models.DateField(default=timezone.localdate)
+    delivery_person = models.CharField(max_length=120)
+    received_by = models.CharField(max_length=120, blank=True)
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="external_order_deliveries",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-delivery_date", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("DLV")
+        super().save(*args, **kwargs)
+
+
+class ExternalOrderDeliveryLine(models.Model):
+    delivery = models.ForeignKey(
+        ExternalOrderDelivery,
+        on_delete=models.PROTECT,
+        related_name="items",
+    )
+    order_item = models.ForeignKey(
+        "core.OrderItem",
+        on_delete=models.PROTECT,
+        related_name="external_delivery_lines",
+    )
+    quantity = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(999)]
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("delivery", "order_item"),
+                name="unique_external_delivery_order_item",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name="external_delivery_quantity_positive",
+            ),
+        ]
+
+
+class ExternalOrderActivity(models.Model):
+    order = models.ForeignKey(
+        "core.Order",
+        on_delete=models.PROTECT,
+        related_name="external_activity",
+    )
+    action = models.CharField(max_length=48)
+    details = models.JSONField(default=dict)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="external_order_activity",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
 
 
 class StockMovement(models.Model):

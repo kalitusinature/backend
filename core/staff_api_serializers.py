@@ -807,6 +807,10 @@ class StaffOrderUpdateSerializer(serializers.ModelSerializer):
         order = self.instance
         if order is None:
             return attrs
+        if order.order_type == Order.OrderType.EXTERNAL_BUSINESS:
+            raise serializers.ValidationError(
+                {"detail": "Use the External Business Orders workflow for this order."}
+            )
         if "payment_status" in self.initial_data:
             raise serializers.ValidationError(
                 {
@@ -1111,6 +1115,11 @@ class StaffPaymentReceiptSerializer(serializers.ModelSerializer):
         )
 
     def get_customer_name(self, payment):
+        if (
+            payment.order_id
+            and payment.order.order_type == Order.OrderType.EXTERNAL_BUSINESS
+        ):
+            return payment.order.business_name
         return (payment.order or payment.reservation).guest_name
 
     def get_customer_email(self, payment):

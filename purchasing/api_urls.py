@@ -1,5 +1,15 @@
 from django.urls import path
 
+from .external_orders import (
+    ExternalOrderAction,
+    ExternalOrderDeliveryConfirm,
+    ExternalOrderDeliveryCreate,
+    ExternalOrderDetail,
+    ExternalOrderInvoiceDownload,
+    ExternalOrderMenu,
+    ExternalOrderReport,
+    ExternalOrders,
+)
 from .views import (
     FinanceAccountList,
     GoodsReceiptConfirm,
@@ -49,6 +59,30 @@ from .views import (
 )
 
 urlpatterns = [
+    path("external-orders/menu/", ExternalOrderMenu.as_view(), name="external_order_menu"),
+    path("external-orders/reports/", ExternalOrderReport.as_view(), name="external_order_reports"),
+    path("external-orders/", ExternalOrders.as_view(), name="external_orders"),
+    path("external-orders/<int:pk>/", ExternalOrderDetail.as_view(), name="external_order_detail"),
+    path(
+        "external-orders/<int:pk>/deliveries/",
+        ExternalOrderDeliveryCreate.as_view(),
+        name="external_order_deliveries",
+    ),
+    path(
+        "external-orders/<int:pk>/deliveries/<int:delivery_id>/confirm/",
+        ExternalOrderDeliveryConfirm.as_view(),
+        name="external_order_delivery_confirm",
+    ),
+    path(
+        "external-orders/<int:pk>/<str:action>/",
+        ExternalOrderAction.as_view(),
+        name="external_order_action",
+    ),
+    path(
+        "external-orders/<int:pk>/invoice.pdf",
+        ExternalOrderInvoiceDownload.as_view(),
+        name="external_order_invoice",
+    ),
     path("inventory/overview/", InventoryOverview.as_view(), name="inventory_overview"),
     path("inventory/stock/", InventoryStockList.as_view(), name="inventory_stock"),
     path("inventory/stock/<int:pk>/", InventoryStockDetail.as_view(), name="inventory_stock_detail"),

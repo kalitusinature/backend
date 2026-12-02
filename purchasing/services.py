@@ -46,6 +46,10 @@ def purchasing_settings():
             "bank_account",
             "expense_account",
             "tax_asset_account",
+            "sales_revenue_account",
+            "accounts_receivable_account",
+            "sales_tax_liability_account",
+            "cogs_account",
         ).get(pk=1)
     except PurchasingSettings.DoesNotExist as error:
         raise ValidationError(
@@ -361,6 +365,7 @@ def post_inventory_movement(
         "goods_receipt",
         "purchase_return",
         "transfer",
+        "external_order",
     )
     if (
         not financially_accounted_elsewhere

@@ -13,7 +13,7 @@ from django.test import TestCase
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from core.models import Category, Order, OrderItem, Product
+from core.models import Category, Order, OrderItem, Payment, Product, SalesDocument
 from .models import (
     FinanceAccount,
     GoodsReceipt,
@@ -26,8 +26,10 @@ from .models import (
     JournalEntry,
     PurchaseOrder,
     PurchasingItem,
+    PurchasingSettings,
     Recipe,
     RecipeCostHistory,
+    RecipeIngredient,
     RecipeVersion,
     StockAdjustmentRecord,
     Supplier,
@@ -1065,6 +1067,282 @@ class InventoryRecipeManagementApiTests(TestCase):
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             export["Content-Type"],
         )
+
+
+class ExternalBusinessOrderApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="external-order-manager",
+            password="external-order-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+        self.location = InventoryLocation.objects.create(
+            name="External Order Kitchen",
+            code="EXTERNAL-KITCHEN",
+            location_type="kitchen",
+        )
+        self.category = Category.objects.create(name="External Test Menu")
+        self.eggs = self.make_item("Eggs", "piece", "300")
+        self.chapatti = self.make_item("Chapatti", "piece", "1000")
+        self.tomatoes = self.make_item("Tomatoes", "g", "4")
+        self.onions = self.make_item("Onions", "g", "6")
+        self.oil = self.make_item("Cooking Oil", "ml", "10")
+        self.mushrooms = self.make_item("Mushrooms", "g", "8")
+        self.bananas = self.make_item("Bananas", "piece", "1500")
+        self.flour = self.make_item("Pancake Flour", "g", "5")
+        for item, quantity in (
+            (self.eggs, "100"),
+            (self.chapatti, "100"),
+            (self.tomatoes, "5000"),
+            (self.onions, "5000"),
+            (self.oil, "5000"),
+            (self.mushrooms, "5000"),
+            (self.bananas, "100"),
+            (self.flour, "5000"),
+        ):
+            post_inventory_movement(
+                item=item,
+                location=self.location,
+                movement_type=InventoryStockMovement.MovementType.OPENING,
+                quantity_in=Decimal(quantity),
+                unit_cost_ugx=item.average_unit_cost_ugx,
+                actor=self.user,
+                source_type="external-order-test",
+                source_id=f"opening-{item.pk}",
+            )
+        self.egg_rolex = self.make_product("Egg Rolex", 5000)
+        self.mushroom_rolex = self.make_product("Mushroom Rolex", 6000)
+        self.banana_pancake = self.make_product("Banana Pancake", 7000)
+        self.make_recipe(
+            self.egg_rolex,
+            (
+                (self.eggs, "2", "piece"),
+                (self.chapatti, "1", "piece"),
+                (self.tomatoes, "100", "g"),
+                (self.onions, "30", "g"),
+                (self.oil, "10", "ml"),
+            ),
+        )
+        self.make_recipe(
+            self.mushroom_rolex,
+            (
+                (self.eggs, "1", "piece"),
+                (self.chapatti, "1", "piece"),
+                (self.mushrooms, "100", "g"),
+                (self.oil, "10", "ml"),
+            ),
+        )
+        self.make_recipe(
+            self.banana_pancake,
+            (
+                (self.bananas, "1", "piece"),
+                (self.flour, "150", "g"),
+                (self.eggs, "1", "piece"),
+            ),
+        )
+
+    def make_item(self, name, unit, cost):
+        return PurchasingItem.objects.create(
+            name=name,
+            category="Ingredients",
+            sku=f"EXT-{name.upper().replace(' ', '-')}",
+            unit_of_measure=unit,
+            average_unit_cost_ugx=Decimal(cost),
+        )
+
+    def make_product(self, name, price):
+        return Product.objects.create(
+            name=name,
+            category=self.category,
+            price_ugx=price,
+            product_type=Product.ProductType.COMPOSITE,
+            track_stock=True,
+            recipe_enabled=True,
+            stock_deduction_stage="completed",
+        )
+
+    def make_recipe(self, product, ingredients):
+        recipe = Recipe.objects.create(
+            product=product,
+            name=f"{product.name} Recipe",
+            code=f"EXT-{product.pk}",
+            serving_size=1,
+            other_cost_ugx=Decimal("200"),
+            is_active=True,
+            created_by=self.user,
+        )
+        for item, quantity, unit in ingredients:
+            RecipeIngredient.objects.create(
+                recipe=recipe,
+                item=item,
+                quantity=Decimal(quantity),
+                unit_of_measure=unit,
+            )
+        return recipe
+
+    def test_external_order_recipe_availability_preparation_invoice_payment_and_reports(self):
+        created = self.client.post(
+            "/api/v1/staff/purchasing/external-orders/",
+            {
+                "business_name": "Lakeview Cafe",
+                "contact_person": "Jane Buyer",
+                "phone": "+256700123456",
+                "email": "buyer@example.com",
+                "delivery_address": "Jinja Road",
+                "delivery_notes": "Use side entrance",
+                "order_date": date.today().isoformat(),
+                "required_delivery_date": date.today().isoformat(),
+                "payment_due_date": (date.today() + timedelta(days=7)).isoformat(),
+                "inventory_location_id": self.location.pk,
+                "discount_ugx": 0,
+                "tax_rate_percent": "18",
+                "delivery_charge_ugx": 5000,
+                "items": [
+                    {
+                        "product_id": self.egg_rolex.pk,
+                        "quantity": 20,
+                        "unit_price_ugx": 5000,
+                        "special_instructions": "Separate the onions",
+                    },
+                    {
+                        "product_id": self.mushroom_rolex.pk,
+                        "quantity": 10,
+                        "unit_price_ugx": 6000,
+                        "special_instructions": "",
+                    },
+                    {
+                        "product_id": self.banana_pancake.pk,
+                        "quantity": 15,
+                        "unit_price_ugx": 7000,
+                        "special_instructions": "Extra bananas",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        order_id = created.data["id"]
+        egg_line = next(
+            row for row in created.data["ingredients"] if row["item"] == "Eggs"
+        )
+        self.assertEqual(Decimal(egg_line["required_quantity"]), Decimal("40"))
+
+        confirmed = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/confirm/",
+            {},
+            format="json",
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(confirmed.data["status"], "accepted")
+
+        prepared = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/prepare/",
+            {},
+            format="json",
+        )
+        self.assertEqual(prepared.status_code, 200, prepared.data)
+        repeated = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/prepare/",
+            {},
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 400, repeated.data)
+        self.assertEqual(
+            InventoryStockMovement.objects.filter(
+                source_type="external_order",
+                source_id=str(order_id),
+            ).count(),
+            12,
+        )
+
+        ready = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/ready/",
+            {},
+            format="json",
+        )
+        self.assertEqual(ready.status_code, 200, ready.data)
+        self.assertEqual(ready.data["status"], "ready")
+        self.assertIsNotNone(ready.data["invoice"])
+
+        dispatched = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/deliveries/",
+            {
+                "delivery_person": "Mark Driver",
+                "delivery_date": date.today().isoformat(),
+                "received_by": "",
+                "notes": "Main dispatch",
+                "items": [
+                    {
+                        "order_item_id": next(
+                            item["id"] for item in ready.data["items"]
+                            if item["product_name"] == "Egg Rolex"
+                        ),
+                        "quantity": 20,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(dispatched.status_code, 201, dispatched.data)
+        delivery_id = dispatched.data["deliveries"][0]["id"]
+        delivered = self.client.post(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/deliveries/{delivery_id}/confirm/",
+            {"received_by": "Jane Buyer"},
+            format="json",
+        )
+        self.assertEqual(delivered.status_code, 200, delivered.data)
+
+        with patch(
+            "core.payment_api_views.send_payment_receipt_email",
+            return_value=False,
+        ), patch(
+            "core.payment_api_views.send_order_review_invitation_email",
+            return_value=False,
+        ):
+            payment = self.client.post(
+                "/api/v1/staff/payments/",
+                {
+                    "order_id": order_id,
+                    "amount_ugx": 50000,
+                    "method": "cash",
+                    "transaction_reference": "EXT-PAYMENT-TEST-001",
+                },
+                format="json",
+            )
+        self.assertEqual(payment.status_code, 201, payment.data)
+        paid_order = self.client.get(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/"
+        )
+        self.assertEqual(paid_order.status_code, 200, paid_order.data)
+        self.assertEqual(paid_order.data["amount_paid_ugx"], 50000)
+        self.assertEqual(
+            paid_order.data["balance_ugx"],
+            paid_order.data["total_ugx"] - 50000,
+        )
+
+        report = self.client.get(
+            "/api/v1/staff/purchasing/external-orders/reports/",
+            {"start": date.today().isoformat(), "end": date.today().isoformat()},
+        )
+        self.assertEqual(report.status_code, 200, report.data)
+        self.assertIn("sales_by_item", report.data["breakdowns"])
+        self.assertIn("ingredient_consumption", report.data["breakdowns"])
+
+        invoice = self.client.get(
+            f"/api/v1/staff/purchasing/external-orders/{order_id}/invoice.pdf"
+        )
+        self.assertEqual(invoice.status_code, 200)
+        self.assertEqual(invoice["Content-Type"], "application/pdf")
+        self.assertTrue(
+            SalesDocument.objects.filter(external_order_id=order_id).exists()
+        )
+        self.assertTrue(Payment.objects.filter(order_id=order_id).exists())
 
 
 class InventoryMovementLedgerApiTests(TestCase):

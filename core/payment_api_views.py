@@ -19,7 +19,7 @@ from .email_notifications import (
     send_order_review_invitation_email,
     send_payment_receipt_email,
 )
-from .models import LodgeReservation, Order, Payment, PaymentReceipt
+from .models import LodgeReservation, Order, Payment, PaymentReceipt, SalesDocument
 from .payment_receipts import create_payment_receipt
 from .serializers import (
     CustomerPaymentReceiptSerializer,
@@ -164,6 +164,19 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                         raise ValidationError(
                             {"order_id": "A cancelled order cannot receive a payment."}
                         )
+                    if (
+                        order.order_type == Order.OrderType.EXTERNAL_BUSINESS
+                        and not SalesDocument.objects.filter(
+                            external_order=order
+                        ).exists()
+                    ):
+                        raise ValidationError(
+                            {
+                                "order_id": (
+                                    "An invoice must be generated before a payment is recorded."
+                                )
+                            }
+                        )
                     total_due = order.total_ugx
                     paid = _order_paid_total(order)
                     if total_due <= 0:
@@ -230,6 +243,52 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                         else Order.PaymentStatus.PARTIAL
                     )
                     order.save(update_fields=["payment_status", "updated_at"])
+                    if order.order_type == Order.OrderType.EXTERNAL_BUSINESS:
+                        from purchasing.services import (
+                            create_journal_entry,
+                            purchasing_settings,
+                        )
+
+                        settings_obj = purchasing_settings()
+                        if not settings_obj.accounts_receivable_account_id:
+                            raise ValidationError(
+                                {
+                                    "accounting": (
+                                        "Configure an accounts receivable account in Purchasing settings."
+                                    )
+                                }
+                            )
+                        cash_account = (
+                            settings_obj.cash_account
+                            if payment.method == Payment.Method.CASH
+                            else settings_obj.bank_account
+                        )
+                        create_journal_entry(
+                            source_type="external_order_payment",
+                            source_id=str(payment.pk),
+                            entry_date=timezone.localdate(),
+                            memo=f"Payment received for {order.number}",
+                            actor=request.user,
+                            entries=[
+                                (
+                                    cash_account,
+                                    payment.amount_ugx,
+                                    0,
+                                    "External order payment received",
+                                ),
+                                (
+                                    settings_obj.accounts_receivable_account,
+                                    0,
+                                    payment.amount_ugx,
+                                    "External order receivable settled",
+                                ),
+                            ],
+                        )
+                        invoice = SalesDocument.objects.select_for_update().get(
+                            external_order=order
+                        )
+                        invoice.amount_paid_ugx = paid_to_date
+                        invoice.save(update_fields=["amount_paid_ugx"])
         except IntegrityError:
             if Payment.objects.filter(
                 transaction_reference__iexact=transaction_reference

@@ -786,6 +786,10 @@ class PurchasingSettingsSerializer(serializers.ModelSerializer):
             "bank_account",
             "expense_account",
             "tax_asset_account",
+            "sales_revenue_account",
+            "accounts_receivable_account",
+            "sales_tax_liability_account",
+            "cogs_account",
         )
 
     def validate(self, attrs):
@@ -797,6 +801,10 @@ class PurchasingSettingsSerializer(serializers.ModelSerializer):
             "bank_account": FinanceAccount.AccountType.ASSET,
             "expense_account": FinanceAccount.AccountType.EXPENSE,
             "tax_asset_account": FinanceAccount.AccountType.ASSET,
+            "sales_revenue_account": FinanceAccount.AccountType.INCOME,
+            "accounts_receivable_account": FinanceAccount.AccountType.ASSET,
+            "sales_tax_liability_account": FinanceAccount.AccountType.LIABILITY,
+            "cogs_account": FinanceAccount.AccountType.EXPENSE,
         }
         for field, expected_type in types.items():
             account = attrs.get(field, getattr(self.instance, field, None))

@@ -6,6 +6,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils.text import slugify
+from django.utils import timezone
 
 
 class Category(models.Model):
@@ -229,12 +230,14 @@ class Order(models.Model):
         ACCEPTED = "accepted", "Confirmed"
         PREPARING = "preparing", "Preparing"
         READY = "ready", "Ready"
+        PARTIALLY_DELIVERED = "partially_delivered", "Partially delivered"
         COMPLETED = "completed", "Delivered"
         CANCELLED = "cancelled", "Cancelled"
 
     class OrderType(models.TextChoices):
         DINE_IN = "dine_in", "Dine-in"
         LODGE = "lodge", "Lodge / cottage"
+        EXTERNAL_BUSINESS = "external_business", "External business"
 
     class PaymentMethod(models.TextChoices):
         CASH = "cash", "Cash at resort"
@@ -247,13 +250,36 @@ class Order(models.Model):
 
     number = models.CharField(max_length=20, unique=True, editable=False)
     status = models.CharField(
-        max_length=16, choices=Status.choices, default=Status.NEW, db_index=True
+        max_length=24, choices=Status.choices, default=Status.NEW, db_index=True
     )
-    order_type = models.CharField(max_length=12, choices=OrderType.choices)
+    order_type = models.CharField(max_length=20, choices=OrderType.choices)
     location = models.CharField(max_length=80)
     guest_name = models.CharField(max_length=120)
     phone = models.CharField(max_length=40)
     email = models.EmailField(blank=True)
+    business_name = models.CharField(max_length=160, blank=True)
+    contact_person = models.CharField(max_length=120, blank=True)
+    delivery_address = models.TextField(blank=True)
+    delivery_notes = models.TextField(blank=True)
+    order_date = models.DateField(default=timezone.localdate)
+    required_delivery_date = models.DateField(null=True, blank=True)
+    payment_due_date = models.DateField(null=True, blank=True)
+    inventory_location = models.ForeignKey(
+        "purchasing.InventoryLocation",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="external_orders",
+    )
+    discount_ugx = models.PositiveIntegerField(default=0)
+    tax_rate_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    tax_ugx = models.PositiveIntegerField(default=0)
+    delivery_charge_ugx = models.PositiveIntegerField(default=0)
     payment_method = models.CharField(
         max_length=24, choices=PaymentMethod.choices, default=PaymentMethod.CASH
     )
@@ -290,6 +316,9 @@ class OrderItem(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(99)]
     )
     line_total_ugx = models.PositiveIntegerField()
+    preparation_instructions = models.TextField(blank=True)
+    ingredient_cost_ugx = models.PositiveIntegerField(default=0)
+    preparation_cost_ugx = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["id"]
@@ -623,6 +652,18 @@ class SalesDocument(models.Model):
     payment_method = models.CharField(max_length=24, choices=Payment.Method.choices)
     amount_paid_ugx = models.PositiveIntegerField(default=0)
     total_ugx = models.PositiveIntegerField(default=0)
+    subtotal_ugx = models.PositiveIntegerField(default=0)
+    discount_ugx = models.PositiveIntegerField(default=0)
+    tax_ugx = models.PositiveIntegerField(default=0)
+    delivery_charge_ugx = models.PositiveIntegerField(default=0)
+    due_date = models.DateField(null=True, blank=True)
+    external_order = models.OneToOneField(
+        Order,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="external_invoice",
+    )
     lodge = models.ForeignKey(
         Lodge,
         on_delete=models.SET_NULL,

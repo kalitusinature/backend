@@ -22,7 +22,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .models import Payment, PaymentReceipt
+from .models import Order, Payment, PaymentReceipt
 
 FOREST = colors.HexColor("#174b3a")
 TEAL = colors.HexColor("#008b92")
@@ -202,8 +202,20 @@ def _build_pdf(
     ]
 
     reference = payment.order.number if payment.order_id else payment.reservation.reference
+    is_external_order = (
+        payment.order_id
+        and payment.order.order_type == Order.OrderType.EXTERNAL_BUSINESS
+    )
     details = [
-        ("Customer", target.guest_name),
+        (
+            "Business" if is_external_order else "Customer",
+            payment.order.business_name if is_external_order else target.guest_name,
+        ),
+        *(
+            [("Contact person", payment.order.contact_person)]
+            if is_external_order
+            else []
+        ),
         ("Email", target.email or "Not provided"),
         ("Phone", target.phone),
         ("Order / reservation reference", reference),
