@@ -100,8 +100,10 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
             "name",
             "sku",
             "category",
+            "description",
             "item_type",
             "unit_of_measure",
+            "image_url",
             "linked_menu_product",
             "linked_menu_product_name",
             "expense_account",
@@ -109,6 +111,11 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
             "quantity_on_hand",
             "average_unit_cost_ugx",
             "reorder_level",
+            "maximum_stock",
+            "reorder_quantity",
+            "preferred_supplier",
+            "storage_location",
+            "tracking_method",
             "is_active",
         )
         read_only_fields = ("id", "quantity_on_hand", "average_unit_cost_ugx")

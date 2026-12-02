@@ -116,6 +116,11 @@ class PurchasingSettings(models.Model):
 
 
 class PurchasingItem(models.Model):
+    class TrackingMethod(models.TextChoices):
+        STANDARD = "standard", "Standard"
+        BATCH_EXPIRY = "batch_expiry", "Batch and expiry"
+        SERIALIZED = "serialized", "Serialized"
+
     class ItemType(models.TextChoices):
         STOCK = "stock", "Inventory item"
         SERVICE = "service", "Non-stock service"
@@ -123,10 +128,12 @@ class PurchasingItem(models.Model):
     name = models.CharField(max_length=160)
     sku = models.CharField(max_length=48, blank=True, unique=True, null=True)
     category = models.CharField(max_length=80, blank=True)
+    description = models.TextField(blank=True)
     item_type = models.CharField(
         max_length=12, choices=ItemType.choices, default=ItemType.STOCK
     )
     unit_of_measure = models.CharField(max_length=32, default="each")
+    image_url = models.URLField(max_length=1000, blank=True)
     linked_menu_product = models.ForeignKey(
         "core.Product",
         on_delete=models.SET_NULL,
@@ -149,6 +156,31 @@ class PurchasingItem(models.Model):
     )
     reorder_level = models.DecimalField(
         max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    maximum_stock = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    reorder_quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)]
+    )
+    preferred_supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preferred_inventory_items",
+    )
+    storage_location = models.ForeignKey(
+        "InventoryLocation",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="primary_inventory_items",
+    )
+    tracking_method = models.CharField(
+        max_length=20,
+        choices=TrackingMethod.choices,
+        default=TrackingMethod.STANDARD,
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -767,6 +799,13 @@ class InventoryStockMovement(models.Model):
         blank=True,
         related_name="inventory_consumption_movements",
     )
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reversal_movements",
+    )
     location = models.ForeignKey(
         InventoryLocation,
         on_delete=models.PROTECT,
@@ -948,6 +987,9 @@ class Recipe(models.Model):
         on_delete=models.CASCADE,
         related_name="inventory_recipe",
     )
+    name = models.CharField(max_length=160, blank=True)
+    code = models.CharField(max_length=48, unique=True, null=True, blank=True)
+    description = models.TextField(blank=True)
     preparation_instructions = models.TextField(blank=True)
     serving_size = models.DecimalField(
         max_digits=12,
@@ -955,12 +997,33 @@ class Recipe(models.Model):
         default=1,
         validators=[MinValueValidator(Decimal("0.001"))],
     )
+    preparation_time_minutes = models.PositiveSmallIntegerField(default=0)
+    other_cost_ugx = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
     wastage_percent = models.DecimalField(
         max_digits=5,
         decimal_places=2,
         default=0,
         validators=[MinValueValidator(0)],
     )
+    auto_unavailable_when_insufficient = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_inventory_recipes",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_inventory_recipes",
+    )
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
     updated_at = models.DateTimeField(auto_now=True)
 
 
@@ -987,6 +1050,7 @@ class RecipeIngredient(models.Model):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    notes = models.CharField(max_length=240, blank=True)
 
     class Meta:
         constraints = [
@@ -995,6 +1059,53 @@ class RecipeIngredient(models.Model):
                 name="unique_recipe_inventory_item",
             )
         ]
+
+
+class RecipeVersion(models.Model):
+    recipe = models.ForeignKey(
+        Recipe, on_delete=models.PROTECT, related_name="versions"
+    )
+    version = models.PositiveIntegerField()
+    snapshot = models.JSONField(default=dict)
+    change_summary = models.CharField(max_length=240, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recipe_versions_created",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("recipe", "version"), name="unique_recipe_version"
+            )
+        ]
+
+
+class RecipeCostHistory(models.Model):
+    recipe = models.ForeignKey(
+        Recipe, on_delete=models.PROTECT, related_name="cost_history"
+    )
+    ingredient_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    other_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    total_cost_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    cost_snapshot = models.JSONField(default=list)
+    reason = models.CharField(max_length=64)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recipe_cost_changes_recorded",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
 
 
 class StockDeduction(models.Model):
@@ -1089,6 +1200,95 @@ class StockAdjustmentRecord(models.Model):
         related_name="approved_stock_adjustments",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class StockTakingSession(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        SUBMITTED = "submitted", "Submitted"
+        APPROVED = "approved", "Approved"
+        CANCELLED = "cancelled", "Cancelled"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    location = models.ForeignKey(
+        InventoryLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_taking_sessions",
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.DRAFT, db_index=True
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_stock_taking_sessions",
+    )
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="submitted_stock_taking_sessions",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_stock_taking_sessions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("STC")
+        super().save(*args, **kwargs)
+
+
+class StockTakingLine(models.Model):
+    session = models.ForeignKey(
+        StockTakingSession,
+        on_delete=models.CASCADE,
+        related_name="lines",
+    )
+    item = models.ForeignKey(
+        PurchasingItem,
+        on_delete=models.PROTECT,
+        related_name="stock_taking_lines",
+    )
+    system_quantity = models.DecimalField(max_digits=18, decimal_places=3)
+    physical_quantity = models.DecimalField(
+        max_digits=18,
+        decimal_places=3,
+        validators=[MinValueValidator(0)],
+    )
+    unit_cost_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    reason = models.CharField(max_length=240, blank=True)
+    movement = models.ForeignKey(
+        InventoryStockMovement,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_taking_lines",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("session", "item"),
+                name="unique_stock_count_item",
+            )
+        ]
 
 
 class InventoryAuditLog(models.Model):

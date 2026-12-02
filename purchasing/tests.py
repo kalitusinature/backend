@@ -24,6 +24,9 @@ from .models import (
     JournalEntry,
     PurchaseOrder,
     PurchasingItem,
+    Recipe,
+    RecipeCostHistory,
+    RecipeVersion,
     StockAdjustmentRecord,
     Supplier,
     SupplierInvoice,
@@ -771,6 +774,297 @@ class InventoryReportCentreApiTests(TestCase):
             self.assertIn("summary", response.data)
 
 
+class InventoryRecipeManagementApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="recipe-manager",
+            password="recipe-manager-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+        self.category = Category.objects.create(name="Recipe Test Menu")
+        self.product = Product.objects.create(
+            name="Egg Rolex",
+            category=self.category,
+            price_ugx=5000,
+            product_type=Product.ProductType.COMPOSITE,
+            track_stock=True,
+            recipe_enabled=True,
+            stock_deduction_stage="confirmed",
+        )
+        self.location, _ = InventoryLocation.objects.get_or_create(
+            code="MAIN",
+            defaults={"name": "Main Store", "location_type": "store"},
+        )
+        self.eggs = self.make_item("Eggs", "piece", "300")
+        self.chapatti = self.make_item("Chapatti", "piece", "1000")
+        self.tomatoes = self.make_item("Tomatoes", "g", "4")
+        self.onions = self.make_item("Onions", "g", "6")
+        for item in (self.eggs, self.chapatti, self.tomatoes, self.onions):
+            self.add_stock(item, "500", item.average_unit_cost_ugx)
+
+    def make_item(self, name, unit, cost):
+        return PurchasingItem.objects.create(
+            name=name,
+            category="Ingredients",
+            unit_of_measure=unit,
+            average_unit_cost_ugx=Decimal(cost),
+        )
+
+    def add_stock(self, item, quantity, unit_cost):
+        post_inventory_movement(
+            item=item,
+            location=self.location,
+            movement_type=InventoryStockMovement.MovementType.OPENING,
+            quantity_in=Decimal(quantity),
+            unit_cost_ugx=Decimal(unit_cost),
+            actor=self.user,
+            source_type="recipe-test",
+            source_id=f"opening-{item.pk}-{quantity}-{unit_cost}",
+        )
+
+    def recipe_payload(self, **overrides):
+        payload = {
+            "product": self.product.pk,
+            "name": "Egg Rolex",
+            "code": "EGG-ROLEX",
+            "description": "Egg and vegetable chapatti wrap",
+            "serving_size": "1",
+            "preparation_time_minutes": 8,
+            "other_cost_ugx": "300",
+            "preparation_instructions": "Cook the egg and wrap with vegetables.",
+            "auto_unavailable_when_insufficient": True,
+            "ingredients": [
+                {"item": self.eggs.pk, "quantity": "2", "unit": "piece"},
+                {"item": self.chapatti.pk, "quantity": "1", "unit": "piece"},
+                {"item": self.tomatoes.pk, "quantity": "100", "unit": "g"},
+                {"item": self.onions.pk, "quantity": "30", "unit": "g"},
+            ],
+        }
+        payload.update(overrides)
+        return payload
+
+    def save_recipe(self, payload=None):
+        return self.client.post(
+            "/api/v1/staff/purchasing/inventory/recipes/",
+            payload or self.recipe_payload(),
+            format="json",
+        )
+
+    def test_recipe_cost_history_dashboard_and_validation_use_inventory_records(self):
+        response = self.save_recipe()
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["total_cost_ugx"], "2480.00")
+        recipe = Recipe.objects.get(pk=response.data["id"])
+        self.assertEqual(recipe.versions.count(), 1)
+
+        updated = self.client.patch(
+            f"/api/v1/staff/purchasing/inventory/recipes/{recipe.pk}/",
+            {"other_cost_ugx": "500", "preparation_instructions": "Updated steps"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        recipe.refresh_from_db()
+        self.assertEqual(recipe.versions.count(), 2)
+        self.assertEqual(recipe.versions.get(version=1).snapshot["total_cost_ugx"], "2480.00")
+
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        historical_movement = InventoryStockMovement.objects.get(
+            item=self.eggs,
+            source_type="order",
+            source_id=str(order.pk),
+            consumed_product=self.product,
+        )
+        historical_unit_cost = historical_movement.unit_cost_ugx
+        self.add_stock(self.eggs, "500", "500")
+        current = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/",
+            {"product": self.product.pk},
+        )
+        self.assertEqual(current.status_code, 200, current.data)
+        self.assertEqual(current.data[0]["total_cost_ugx"], "2881.20")
+        historical_movement.refresh_from_db()
+        self.assertEqual(historical_movement.unit_cost_ugx, historical_unit_cost)
+        self.assertGreaterEqual(RecipeCostHistory.objects.filter(recipe=recipe).count(), 2)
+
+        dashboard = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/dashboard/"
+        )
+        self.assertEqual(dashboard.status_code, 200, dashboard.data)
+        self.assertEqual(dashboard.data["total_recipes"], 1)
+        self.assertEqual(dashboard.data["unconfigured_products"], 0)
+        self.assertIn("replenishment_items", dashboard.data)
+
+        invalid = self.save_recipe(
+            self.recipe_payload(
+                ingredients=[
+                    {"item": self.eggs.pk, "quantity": "1", "unit": "piece"},
+                    {"item": self.eggs.pk, "quantity": "2", "unit": "piece"},
+                ]
+            )
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.data)
+
+    def create_order(self):
+        order = Order.objects.create(
+            order_type=Order.OrderType.DINE_IN,
+            location="Restaurant",
+            guest_name="Recipe Test Guest",
+            phone="+256700000000",
+            total_ugx=15000,
+        )
+        OrderItem.objects.create(
+            order=order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=self.product.price_ugx,
+            quantity=3,
+            line_total_ugx=15000,
+        )
+        return order
+
+    def update_order(self, order, status_value, reason=""):
+        return self.client.patch(
+            f"/api/v1/staff/orders/{order.pk}/",
+            {"status": status_value, "cancellation_reason": reason},
+            format="json",
+        )
+
+    def test_order_deducts_recipe_quantities_once_and_preparation_cancellation_records_wastage(self):
+        saved = self.save_recipe()
+        self.assertEqual(saved.status_code, 201, saved.data)
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        for item, expected in (
+            (self.eggs, Decimal("494")),
+            (self.chapatti, Decimal("497")),
+            (self.tomatoes, Decimal("200")),
+            (self.onions, Decimal("410")),
+        ):
+            balance = InventoryStockBalance.objects.get(
+                item=item, location=self.location
+            )
+            self.assertEqual(balance.quantity_on_hand, expected)
+
+        repeated = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(repeated.status_code, 200, repeated.data)
+        self.assertEqual(
+            InventoryStockBalance.objects.get(
+                item=self.eggs, location=self.location
+            ).quantity_on_hand,
+            Decimal("494"),
+        )
+
+        preparing = self.update_order(order, Order.Status.PREPARING)
+        self.assertEqual(preparing.status_code, 200, preparing.data)
+        cancelled = self.update_order(order, Order.Status.CANCELLED, "Guest cancelled")
+        self.assertEqual(cancelled.status_code, 200, cancelled.data)
+        movements = InventoryStockMovement.objects.filter(
+            source_type__in=("order", "order_cancellation"),
+            source_id=str(order.pk),
+        )
+        self.assertEqual(
+            movements.filter(movement_type=InventoryStockMovement.MovementType.REVERSAL).count(),
+            4,
+        )
+        self.assertEqual(
+            movements.filter(movement_type=InventoryStockMovement.MovementType.WASTAGE).count(),
+            4,
+        )
+        self.assertEqual(
+            InventoryStockBalance.objects.get(
+                item=self.eggs, location=self.location
+            ).quantity_on_hand,
+            Decimal("494"),
+        )
+
+    def test_unprepared_cancel_restores_stock_and_insufficient_recipe_disables_sales(self):
+        saved = self.save_recipe()
+        self.assertEqual(saved.status_code, 201, saved.data)
+        post_inventory_movement(
+            item=self.eggs,
+            location=self.location,
+            movement_type=InventoryStockMovement.MovementType.ISSUE,
+            quantity_out=Decimal("499"),
+            unit_cost_ugx=self.eggs.average_unit_cost_ugx,
+            actor=self.user,
+            source_type="recipe-test",
+            source_id="short-eggs",
+        )
+        self.product.refresh_from_db()
+        self.assertFalse(self.product.is_available)
+
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 400, accepted.data)
+
+        self.add_stock(self.eggs, "1000", "300")
+        self.product.refresh_from_db()
+        self.assertFalse(self.product.is_available)
+
+        self.product.is_available = True
+        self.product.save(update_fields=("is_available",))
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        cancelled = self.update_order(order, Order.Status.CANCELLED, "Not prepared")
+        self.assertEqual(cancelled.status_code, 200, cancelled.data)
+        self.assertEqual(
+            InventoryStockMovement.objects.filter(
+                source_type="order_cancellation",
+                source_id=str(order.pk),
+                movement_type=InventoryStockMovement.MovementType.REVERSAL,
+            ).count(),
+            4,
+        )
+        self.assertFalse(
+            InventoryStockMovement.objects.filter(
+                source_type="order_cancellation",
+                source_id=str(order.pk),
+                movement_type=InventoryStockMovement.MovementType.WASTAGE,
+            ).exists()
+        )
+
+    def test_ingredient_usage_and_recipe_exports_use_movement_history(self):
+        saved = self.save_recipe()
+        self.assertEqual(saved.status_code, 201, saved.data)
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+
+        ingredient_rows = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {"q": "Eggs"},
+        )
+        self.assertEqual(ingredient_rows.status_code, 200, ingredient_rows.data)
+        self.assertEqual(len(ingredient_rows.data), 1)
+        self.assertEqual(ingredient_rows.data[0]["used_in"][0]["product"], "Egg Rolex")
+
+        report = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/reports/",
+            {"report": "ingredient_consumption", "range": "custom", "start": date.today().isoformat(), "end": date.today().isoformat()},
+        )
+        self.assertEqual(report.status_code, 200, report.data)
+        self.assertIn("rows", report.data)
+        export = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/reports/",
+            {"report": "costing", "export": "xlsx"},
+        )
+        self.assertEqual(export.status_code, 200)
+        self.assertIn(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            export["Content-Type"],
+        )
+
+
 class InventoryMovementLedgerApiTests(TestCase):
     def setUp(self):
         user_model = get_user_model()
@@ -945,6 +1239,78 @@ class InventoryMovementLedgerApiTests(TestCase):
         self.assertEqual(
             JournalEntry.objects.filter(source_type="inventory_movement").count(),
             0,
+        )
+
+    def test_stock_item_crud_and_stock_count_approval_create_adjustments(self):
+        created = self.client.post(
+            "/api/v1/staff/purchasing/inventory/stock/",
+            {
+                "name": "Kitchen Rice",
+                "sku": "KITCHEN-RICE",
+                "category": "Raw ingredients",
+                "item_type": "stock",
+                "unit": "kg",
+                "minimum": "30",
+                "maximum": "100",
+                "reorder_quantity": "50",
+                "tracking_method": "batch_expiry",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        item = PurchasingItem.objects.get(pk=created.data["id"])
+        detail = self.client.get(
+            f"/api/v1/staff/purchasing/inventory/stock/{item.pk}/"
+        )
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["minimum"], "30.000")
+
+        post_inventory_movement(
+            item=item,
+            location=self.source,
+            movement_type=InventoryStockMovement.MovementType.OPENING,
+            quantity_in=Decimal("20"),
+            unit_cost_ugx=Decimal("3000"),
+            actor=self.user,
+            source_type="test",
+            source_id="stock-count-opening",
+        )
+        count = self.client.post(
+            "/api/v1/staff/purchasing/inventory/stock-taking/",
+            {
+                "location": self.source.pk,
+                "notes": "Monthly kitchen count",
+                "lines": [
+                    {
+                        "item": item.pk,
+                        "physical_quantity": "18",
+                        "reason": "Two kg missing",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(count.status_code, 201, count.data)
+        submitted = self.client.post(
+            f"/api/v1/staff/purchasing/inventory/stock-taking/{count.data['id']}/submit/",
+            {},
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        approved = self.client.post(
+            f"/api/v1/staff/purchasing/inventory/stock-taking/{count.data['id']}/approve/",
+            {},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        balance = InventoryStockBalance.objects.get(item=item, location=self.source)
+        self.assertEqual(balance.quantity_on_hand, Decimal("18"))
+        self.assertTrue(
+            InventoryStockMovement.objects.filter(
+                item=item,
+                movement_type=InventoryStockMovement.MovementType.NEGATIVE_ADJUSTMENT,
+                quantity_out=Decimal("2"),
+            ).exists()
         )
 
     def test_loss_and_approved_customer_return_create_accounting_and_ledger_records(self):

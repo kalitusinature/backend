@@ -27,6 +27,9 @@ from .models import (
     InventoryStockBatch,
     InventoryStockMovement,
     InventoryLocation,
+    Recipe,
+    RecipeCostHistory,
+    UnitConversion,
 )
 
 CENT = Decimal("0.01")
@@ -60,6 +63,139 @@ def audit(actor, object_type, object_id, action, details=None):
     )
 
 
+def recipe_cost_components(recipe):
+    rows = []
+    batch_ingredient_total = ZERO
+    for ingredient in recipe.ingredients.select_related("item").order_by("item_id"):
+        quantity = recipe_quantity_in_item_units(
+            ingredient.quantity,
+            ingredient.unit_of_measure,
+            ingredient.item.unit_of_measure,
+        )
+        combined_wastage = (
+            (Decimal("1") + recipe.wastage_percent / Decimal("100"))
+            * (Decimal("1") + ingredient.wastage_percent / Decimal("100"))
+            - Decimal("1")
+        )
+        quantity *= Decimal("1") + combined_wastage
+        line_cost = (quantity * ingredient.item.average_unit_cost_ugx).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        batch_ingredient_total += line_cost
+        rows.append(
+            {
+                "item_id": ingredient.item_id,
+                "item": ingredient.item.name,
+                "quantity": str(ingredient.quantity),
+                "unit": ingredient.unit_of_measure,
+                "wastage_percent": str(ingredient.wastage_percent),
+                "unit_cost_ugx": str(ingredient.item.average_unit_cost_ugx),
+                "total_cost_ugx": str(line_cost),
+            }
+        )
+    ingredient_total = (
+        batch_ingredient_total / recipe.serving_size
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    other_cost = recipe.other_cost_ugx.quantize(CENT, rounding=ROUND_HALF_UP)
+    return rows, ingredient_total, other_cost, (ingredient_total + other_cost).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+
+
+def recipe_quantity_in_item_units(quantity, source_unit, target_unit):
+    if source_unit.strip().casefold() == target_unit.strip().casefold():
+        return Decimal(quantity)
+    conversion = UnitConversion.objects.filter(
+        from_unit__code__iexact=source_unit.strip(),
+        to_unit__code__iexact=target_unit.strip(),
+    ).first()
+    if conversion:
+        return Decimal(quantity) * conversion.factor
+    reverse = UnitConversion.objects.filter(
+        from_unit__code__iexact=target_unit.strip(),
+        to_unit__code__iexact=source_unit.strip(),
+    ).first()
+    if reverse:
+        return Decimal(quantity) / reverse.factor
+    raise ValidationError(
+        {
+            "unit": (
+                f"No inventory conversion exists from {source_unit} to {target_unit}."
+            )
+        }
+    )
+
+
+def record_recipe_cost_changes(
+    item, actor=None, reason="ingredient_cost_changed", recipe_id=None
+):
+    recipes = Recipe.objects.filter(ingredients__item=item).distinct().prefetch_related(
+        "ingredients__item"
+    )
+    if recipe_id:
+        recipes = recipes.filter(pk=recipe_id)
+    for recipe in recipes:
+        snapshot, ingredient_cost, other_cost, total_cost = recipe_cost_components(
+            recipe
+        )
+        previous = recipe.cost_history.order_by("-created_at", "-id").first()
+        if previous and (
+            previous.cost_snapshot == snapshot
+            and previous.other_cost_ugx == other_cost
+        ):
+            continue
+        RecipeCostHistory.objects.create(
+            recipe=recipe,
+            ingredient_cost_ugx=ingredient_cost,
+            other_cost_ugx=other_cost,
+            total_cost_ugx=total_cost,
+            cost_snapshot=snapshot,
+            reason=reason,
+            recorded_by=actor,
+        )
+
+
+def sync_recipe_availability_for_item(item):
+    recipes = Recipe.objects.filter(
+        is_active=True,
+        auto_unavailable_when_insufficient=True,
+        ingredients__item=item,
+    ).distinct().prefetch_related("ingredients__item")
+    product_model = Recipe._meta.get_field("product").remote_field.model
+    for recipe in recipes:
+        insufficient = False
+        ingredients = list(recipe.ingredients.select_related("item"))
+        for ingredient in ingredients:
+            required = recipe_quantity_in_item_units(
+                ingredient.quantity,
+                ingredient.unit_of_measure,
+                ingredient.item.unit_of_measure,
+            ) / recipe.serving_size * (
+                Decimal("1")
+                + recipe.wastage_percent / Decimal("100")
+            ) * (
+                Decimal("1")
+                + ingredient.wastage_percent / Decimal("100")
+            )
+            balance = InventoryStockBalance.objects.filter(
+                item_id=ingredient.item_id, location__code="MAIN"
+            ).first()
+            available = (
+                balance.quantity_on_hand
+                if balance
+                else ingredient.item.quantity_on_hand
+            )
+            if available < required:
+                insufficient = True
+                break
+        if not ingredients:
+            insufficient = True
+        if insufficient:
+            product_model.objects.filter(
+                pk=recipe.product_id, is_available=True
+            ).update(is_available=False)
+
+
 @transaction.atomic
 def post_inventory_movement(
     *,
@@ -79,6 +215,7 @@ def post_inventory_movement(
     consumed_product=None,
     supplier=None,
     department="",
+    reversal_of=None,
 ):
     item = PurchasingItem.objects.select_for_update().get(pk=item.pk)
     if idempotency_key:
@@ -94,6 +231,7 @@ def post_inventory_movement(
                 or existing.quantity_out != Decimal(quantity_out)
                 or existing.reason != reason
                 or existing.department != str(department)[:120]
+                or existing.reversal_of_id != getattr(reversal_of, "pk", None)
             ):
                 raise ValidationError(
                     {"idempotency_key": "This request key was already used for a different movement."}
@@ -108,7 +246,35 @@ def post_inventory_movement(
     quantity_out = Decimal(quantity_out)
     if quantity_in and quantity_out:
         raise ValidationError({"detail": "A movement cannot contain both quantity in and quantity out."})
-    if batch:
+    fefo_allocated = False
+    if quantity_out and batch is None:
+        fefo_batches = list(
+            InventoryStockBatch.objects.select_for_update()
+            .filter(
+                item=item,
+                location=location,
+                quantity_remaining__gt=0,
+            )
+            .exclude(expiry_date=None)
+            .order_by("expiry_date", "received_at", "id")
+        )
+        if fefo_batches:
+            available = sum(
+                (row.quantity_remaining for row in fefo_batches),
+                Decimal("0"),
+            )
+            if available >= quantity_out:
+                remaining = quantity_out
+                batch = fefo_batches[0]
+                for fefo_batch in fefo_batches:
+                    if remaining <= 0:
+                        break
+                    deducted = min(fefo_batch.quantity_remaining, remaining)
+                    fefo_batch.quantity_remaining -= deducted
+                    fefo_batch.save(update_fields=("quantity_remaining",))
+                    remaining -= deducted
+                fefo_allocated = True
+    if batch and not fefo_allocated:
         batch = InventoryStockBatch.objects.select_for_update().get(pk=batch.pk)
         if batch.item_id != item.pk or batch.location_id != location.pk:
             raise ValidationError(
@@ -127,6 +293,7 @@ def post_inventory_movement(
     if next_quantity < 0:
         raise ValidationError({"detail": f"Insufficient stock for {item.name}."})
 
+    previous_item_cost = item.average_unit_cost_ugx
     if quantity_in:
         previous_value = previous * balance.average_unit_cost_ugx
         incoming_value = quantity_in * Decimal(unit_cost_ugx)
@@ -176,6 +343,7 @@ def post_inventory_movement(
         department=str(department)[:120],
         supplier=supplier,
         batch=batch,
+        reversal_of=reversal_of,
         reason=reason,
         created_by=actor,
         approved_by=approved_by,
@@ -185,6 +353,9 @@ def post_inventory_movement(
     if not movement.source_id:
         movement.source_id = movement.reference
     movement.save(update_fields=("source_type", "source_id"))
+    if quantity_in and item.average_unit_cost_ugx != previous_item_cost:
+        record_recipe_cost_changes(item, actor=actor)
+    sync_recipe_availability_for_item(item)
 
     financially_accounted_elsewhere = source_type in (
         "goods_receipt",
@@ -203,6 +374,7 @@ def post_inventory_movement(
                 InventoryStockMovement.MovementType.NEGATIVE_ADJUSTMENT,
                 InventoryStockMovement.MovementType.PHYSICAL_CORRECTION,
                 InventoryStockMovement.MovementType.CUSTOMER_RETURN,
+                InventoryStockMovement.MovementType.REVERSAL,
             )
         )
     ):
@@ -248,6 +420,20 @@ def post_inventory_movement(
                 entries=[
                     (inventory_account, movement.total_value_ugx, ZERO, "Customer return to inventory"),
                     (expense_account, ZERO, movement.total_value_ugx, "Reverse returned goods cost"),
+                ],
+            )
+        elif quantity_in and movement_type == InventoryStockMovement.MovementType.REVERSAL:
+            settings = purchasing_settings()
+            expense_account = item.expense_account or settings.expense_account
+            create_journal_entry(
+                source_type=JournalEntry.SourceType.INVENTORY_MOVEMENT,
+                source_id=movement.pk,
+                entry_date=timezone.localdate(),
+                memo=f"Inventory movement reversal {movement.reference}",
+                actor=actor,
+                entries=[
+                    (settings.inventory_account, movement.total_value_ugx, ZERO, "Restore reversed inventory"),
+                    (expense_account, ZERO, movement.total_value_ugx, "Reverse inventory issue expense"),
                 ],
             )
     return movement

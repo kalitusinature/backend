@@ -55,9 +55,15 @@ from .models import (
     InventoryStockMovement,
     InventoryAuditLog,
     Recipe,
+    RecipeCostHistory,
     RecipeIngredient,
+    RecipeVersion,
     StockAdjustmentRecord,
     StockLossRecord,
+    StockTakingSession,
+    StockTakingLine,
+    UnitOfMeasure,
+    UnitConversion,
 )
 from .permissions import (
     ACCOUNTANT,
@@ -93,6 +99,10 @@ from .services import (
     reverse_supplier_payment,
     submit_purchase_order,
     post_inventory_movement,
+    recipe_cost_components,
+    recipe_quantity_in_item_units,
+    record_recipe_cost_changes,
+    sync_recipe_availability_for_item,
 )
 
 
@@ -1400,6 +1410,19 @@ class InventoryOverview(PurchasingAPIView):
                     "inventory_value": inventory_value,
                     "low_stock": len(low_stock),
                     "out_of_stock": items.filter(quantity_on_hand=0).count(),
+                    "expiring_items": InventoryStockBatch.objects.filter(
+                        quantity_remaining__gt=0,
+                        expiry_date__lte=timezone.localdate() + timedelta(days=30),
+                        expiry_date__gte=timezone.localdate(),
+                    ).values("item").distinct().count(),
+                    "expired_items": InventoryStockBatch.objects.filter(
+                        quantity_remaining__gt=0,
+                        expiry_date__lt=timezone.localdate(),
+                    ).values("item").distinct().count(),
+                    "requiring_reorder": sum(
+                        1 for row in items if row.reorder_level > 0
+                        and row.quantity_on_hand <= row.reorder_level
+                    ),
                     "stock_received": InventoryStockMovement.objects.filter(
                         movement_type__in=("receipt", "opening")
                     ).aggregate(
@@ -1437,10 +1460,14 @@ class InventoryOverview(PurchasingAPIView):
 
 
 class InventoryStockList(PurchasingAPIView):
+    roles_by_method = {"GET": READ_ROLES, "POST": (MANAGER, PROCUREMENT)}
+
     def get(self, request):
         queryset = PurchasingItem.objects.filter(is_active=True).select_related(
-            "linked_menu_product"
-        ).prefetch_related("inventory_batches__location")
+            "linked_menu_product",
+            "preferred_supplier",
+            "storage_location",
+        ).prefetch_related("inventory_batches__location", "inventory_balances__location")
         query = request.query_params.get("q", "").strip()
         if query:
             queryset = queryset.filter(
@@ -1448,27 +1475,93 @@ class InventoryStockList(PurchasingAPIView):
             )
         category = request.query_params.get("category")
         if category:
-            queryset = queryset.filter(category=category)
+            queryset = queryset.filter(
+                Q(category__iexact=category)
+                | Q(linked_menu_product__category__name__iexact=category)
+            )
+        location = request.query_params.get("location")
+        if location:
+            queryset = queryset.filter(inventory_balances__location_id=location).distinct()
+        status_filter = request.query_params.get("status")
+        if status_filter == "low":
+            queryset = queryset.filter(reorder_level__gt=0, quantity_on_hand__lte=F("reorder_level"))
+        elif status_filter == "out":
+            queryset = queryset.filter(quantity_on_hand=0)
+        elif status_filter == "expiring":
+            expiring_ids = InventoryStockBatch.objects.filter(
+                quantity_remaining__gt=0,
+                expiry_date__lte=timezone.localdate() + timedelta(days=30),
+                expiry_date__gte=timezone.localdate(),
+            ).values("item_id")
+            queryset = queryset.filter(pk__in=expiring_ids)
+        elif status_filter == "in":
+            queryset = queryset.filter(quantity_on_hand__gt=0)
+        item_type = request.query_params.get("item_type")
+        if item_type:
+            queryset = queryset.filter(item_type=item_type)
         rows = []
         for item in queryset.order_by("name"):
             status_name = "out" if item.quantity_on_hand <= 0 else (
                 "low" if item.reorder_level > 0 and item.quantity_on_hand <= item.reorder_level else "in"
             )
+            location_rows = [
+                {
+                    "location_id": balance.location_id,
+                    "location": balance.location.name,
+                    "quantity": str(balance.quantity_on_hand),
+                    "average_cost": str(balance.average_unit_cost_ugx),
+                }
+                for balance in item.inventory_balances.select_related("location").all()
+            ]
+            expiring_batches = [
+                batch for batch in item.inventory_batches.all()
+                if batch.quantity_remaining > 0 and batch.expiry_date
+            ]
             rows.append(
                 {
                     "id": item.id,
                     "name": item.name,
                     "sku": item.sku,
                     "category": item.category,
+                    "description": item.description,
                     "item_type": item.item_type,
                     "unit": item.unit_of_measure,
+                    "image_url": item.image_url,
+                    "linked_menu_product": item.linked_menu_product_id,
+                    "linked_menu_product_name": (
+                        item.linked_menu_product.name
+                        if item.linked_menu_product_id else ""
+                    ),
                     "quantity": str(item.quantity_on_hand),
                     "minimum": str(item.reorder_level),
+                    "maximum": str(item.maximum_stock),
+                    "reorder_quantity": str(item.reorder_quantity),
                     "average_cost": str(item.average_unit_cost_ugx),
                     "stock_value": str(
                         item.quantity_on_hand * item.average_unit_cost_ugx
                     ),
+                    "preferred_supplier": (
+                        item.preferred_supplier.name
+                        if item.preferred_supplier_id else ""
+                    ),
+                    "preferred_supplier_id": item.preferred_supplier_id,
+                    "storage_location": (
+                        item.storage_location.name
+                        if item.storage_location_id else ""
+                    ),
+                    "storage_location_id": item.storage_location_id,
+                    "tracking_method": item.tracking_method,
                     "status": status_name,
+                    "locations": location_rows,
+                    "expiring_soon": any(
+                        timezone.localdate() <= batch.expiry_date
+                        <= timezone.localdate() + timedelta(days=30)
+                        for batch in expiring_batches
+                    ),
+                    "expired": any(
+                        batch.expiry_date < timezone.localdate()
+                        for batch in expiring_batches
+                    ),
                     "updated_at": item.updated_at,
                     "batches": [
                         {
@@ -1478,13 +1571,576 @@ class InventoryStockList(PurchasingAPIView):
                             "location": batch.location.name,
                             "expiry_date": batch.expiry_date,
                             "quantity_remaining": str(batch.quantity_remaining),
+                            "unit_cost": str(batch.unit_cost_ugx),
+                            "supplier": batch.supplier.name if batch.supplier_id else "",
                         }
                         for batch in item.inventory_batches.all()
                         if batch.quantity_remaining > 0
                     ],
                 }
             )
+        export_format = request.query_params.get("export", "").lower()
+        if export_format:
+            table_rows = [
+                [
+                    "Item", "SKU", "Category", "Item Type", "Unit",
+                    "Quantity", "Minimum", "Maximum", "Reorder Quantity",
+                    "Average Cost", "Stock Value", "Status",
+                ],
+                *[
+                    [
+                        row["name"], row["sku"] or "", row["category"] or "",
+                        row["item_type"], row["unit"], row["quantity"],
+                        row["minimum"], row["maximum"], row["reorder_quantity"],
+                        row["average_cost"], row["stock_value"], row["status"],
+                    ]
+                    for row in rows
+                ],
+            ]
+            if export_format == "xlsx":
+                response = HttpResponse(report_xlsx(table_rows), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            elif export_format == "pdf":
+                response = HttpResponse(report_pdf(table_rows, "stock_management", timezone.localdate(), timezone.localdate()), content_type="application/pdf")
+            else:
+                response = HttpResponse(content_type="text/csv; charset=utf-8")
+                writer = csv.writer(response)
+                writer.writerows(table_rows)
+            response["Content-Disposition"] = f'attachment; filename="stock-management-{timezone.localdate()}.{export_format or "csv"}'
+            return response
         return Response(rows)
+
+    @transaction.atomic
+    def post(self, request):
+        payload = request.data
+        name = str(payload.get("name", "")).strip()
+        if not name:
+            raise ValidationError({"name": "Item name is required."})
+        sku = str(payload.get("sku", "")).strip() or None
+        if sku and PurchasingItem.objects.filter(sku__iexact=sku).exists():
+            raise ValidationError({"sku": "This SKU is already in use."})
+        if PurchasingItem.objects.filter(name__iexact=name, is_active=True).exists():
+            raise ValidationError({"name": "An active stock item with this name already exists."})
+        item_type = str(payload.get("item_type", "stock"))
+        if item_type not in ("stock", "service"):
+            raise ValidationError({"item_type": "Choose stock or service."})
+        tracking_method = str(payload.get("tracking_method", "standard"))
+        valid_tracking = {choice for choice, _ in PurchasingItem.TrackingMethod.choices}
+        if tracking_method not in valid_tracking:
+            raise ValidationError({"tracking_method": "Choose a valid tracking method."})
+        preferred_supplier = (
+            get_object_or_404(Supplier, pk=payload["preferred_supplier"], is_active=True)
+            if payload.get("preferred_supplier") else None
+        )
+        storage_location = (
+            get_object_or_404(InventoryLocation, pk=payload["storage_location"], is_active=True)
+            if payload.get("storage_location") else None
+        )
+        linked_menu_product = (
+            get_object_or_404(Product, pk=payload["linked_menu_product"])
+            if payload.get("linked_menu_product") else None
+        )
+        if linked_menu_product:
+            duplicate = PurchasingItem.objects.filter(
+                linked_menu_product=linked_menu_product, is_active=True
+            ).exclude(pk=request.data.get("id")).first()
+            if duplicate:
+                raise ValidationError({
+                    "linked_menu_product": f"This product is already linked to {duplicate.name}."
+                })
+        item = PurchasingItem.objects.create(
+            name=name,
+            sku=sku,
+            category=str(payload.get("category", "")).strip(),
+            description=str(payload.get("description", "")).strip(),
+            item_type=item_type,
+            unit_of_measure=str(payload.get("unit", payload.get("unit_of_measure", "each"))).strip(),
+            image_url=str(payload.get("image_url", "")).strip(),
+            linked_menu_product=linked_menu_product,
+            preferred_supplier=preferred_supplier,
+            storage_location=storage_location,
+            tracking_method=tracking_method,
+            reorder_level=inventory_decimal(payload.get("minimum", payload.get("reorder_level")), "minimum"),
+            maximum_stock=inventory_decimal(payload.get("maximum", payload.get("maximum_stock")), "maximum"),
+            reorder_quantity=inventory_decimal(payload.get("reorder_quantity"), "reorder_quantity"),
+            is_active=True,
+        )
+        InventoryAuditLog.objects.create(
+            actor=request.user,
+            action="inventory_item_created",
+            object_type="PurchasingItem",
+            object_id=str(item.pk),
+            details={"name": item.name, "sku": item.sku or ""},
+        )
+        return Response({"id": item.pk, "name": item.name, "sku": item.sku or ""}, status=status.HTTP_201_CREATED)
+
+
+class InventoryStockDetail(PurchasingAPIView):
+    roles_by_method = {"GET": READ_ROLES, "PATCH": (MANAGER, PROCUREMENT)}
+
+    def get(self, request, pk):
+        item = get_object_or_404(
+            PurchasingItem.objects.select_related(
+                "linked_menu_product",
+                "preferred_supplier",
+                "storage_location",
+            ).prefetch_related(
+                "inventory_balances__location",
+                "inventory_batches__location",
+                "inventory_batches__supplier",
+                "inventory_movements__location",
+                "inventory_movements__created_by",
+                "recipe_ingredients__recipe__product",
+            ),
+            pk=pk,
+        )
+        balances = [
+            {
+                "location_id": balance.location_id,
+                "location": balance.location.name,
+                "quantity": str(balance.quantity_on_hand),
+                "average_cost": str(balance.average_unit_cost_ugx),
+                "value": str(
+                    balance.quantity_on_hand * balance.average_unit_cost_ugx
+                ),
+            }
+            for balance in item.inventory_balances.all()
+        ]
+        batches = [
+            {
+                "id": batch.id,
+                "batch_number": batch.batch_number,
+                "location": batch.location.name,
+                "expiry_date": batch.expiry_date,
+                "quantity_remaining": str(batch.quantity_remaining),
+                "unit_cost": str(batch.unit_cost_ugx),
+                "supplier": batch.supplier.name if batch.supplier_id else "",
+            }
+            for batch in item.inventory_batches.filter(quantity_remaining__gt=0)
+            .order_by("expiry_date", "received_at")
+        ]
+        movements = [
+            {
+                "reference": movement.reference,
+                "created_at": movement.created_at,
+                "movement_type": movement.get_movement_type_display(),
+                "quantity_in": str(movement.quantity_in),
+                "quantity_out": str(movement.quantity_out),
+                "new_balance": str(movement.new_balance),
+                "unit_cost": str(movement.unit_cost_ugx),
+                "total_value": str(movement.total_value_ugx),
+                "related_transaction": movement.source_id,
+                "created_by": movement.created_by.get_full_name()
+                or movement.created_by.username,
+                "location": movement.location.name,
+            }
+            for movement in item.inventory_movements.select_related(
+                "location", "created_by"
+            ).order_by("-created_at")[:100]
+        ]
+        return Response(
+            {
+                "id": item.pk,
+                "name": item.name,
+                "sku": item.sku or "",
+                "category": item.category,
+                "description": item.description,
+                "item_type": item.item_type,
+                "unit": item.unit_of_measure,
+                "image_url": item.image_url,
+                "linked_menu_product": item.linked_menu_product_id,
+                "linked_menu_product_name": item.linked_menu_product.name if item.linked_menu_product_id else "",
+                "quantity": str(item.quantity_on_hand),
+                "reserved_quantity": "0.000",
+                "available_quantity": str(item.quantity_on_hand),
+                "minimum": str(item.reorder_level),
+                "maximum": str(item.maximum_stock),
+                "reorder_quantity": str(item.reorder_quantity),
+                "average_cost": str(item.average_unit_cost_ugx),
+                "stock_value": str(
+                    item.quantity_on_hand * item.average_unit_cost_ugx
+                ),
+                "preferred_supplier": item.preferred_supplier.name if item.preferred_supplier_id else "",
+                "preferred_supplier_id": item.preferred_supplier_id,
+                "storage_location": item.storage_location.name if item.storage_location_id else "",
+                "storage_location_id": item.storage_location_id,
+                "tracking_method": item.tracking_method,
+                "status": (
+                    "out" if item.quantity_on_hand <= 0
+                    else "low"
+                    if item.reorder_level > 0
+                    and item.quantity_on_hand <= item.reorder_level
+                    else "in"
+                ),
+                "is_active": item.is_active,
+                "balances": balances,
+                "batches": batches,
+                "recent_movements": movements,
+                "purchase_history": [
+                    {
+                        "reference": movement.source_id,
+                        "date": movement.created_at,
+                        "quantity": str(movement.quantity_in),
+                        "unit_cost": str(movement.unit_cost_ugx),
+                        "total_cost": str(movement.total_value_ugx),
+                        "supplier": movement.supplier.name if movement.supplier_id else "",
+                    }
+                    for movement in item.inventory_movements.filter(
+                        movement_type="receipt"
+                    ).select_related("supplier").order_by("-created_at")[:100]
+                ],
+                "related_recipes": [
+                    {
+                        "id": ingredient.recipe_id,
+                        "name": ingredient.recipe.name or ingredient.recipe.product.name,
+                        "product": ingredient.recipe.product.name,
+                        "quantity": str(ingredient.quantity),
+                        "unit": ingredient.unit_of_measure,
+                    }
+                    for ingredient in item.recipe_ingredients.select_related(
+                        "recipe", "recipe__product"
+                    ).filter(recipe__is_active=True)
+                ],
+                "stock_taking_history": [
+                    {
+                        "reference": record.reference,
+                        "system_quantity": str(record.system_quantity),
+                        "actual_quantity": str(record.actual_quantity),
+                        "difference": str(record.difference),
+                        "unit_cost": str(
+                            item.average_unit_cost_ugx
+                        ),
+                        "reason": record.reason,
+                        "approved_by": record.approved_by.get_full_name()
+                        or record.approved_by.username
+                        if record.approved_by else "",
+                        "created_at": record.created_at,
+                    }
+                    for record in item.adjustment_records.select_related(
+                        "approved_by"
+                    ).order_by("-created_at")[:100]
+                ],
+            }
+        )
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        item = get_object_or_404(
+            PurchasingItem.objects.select_for_update(), pk=pk
+        )
+        payload = request.data
+        if "name" in payload:
+            name = str(payload["name"]).strip()
+            if not name:
+                raise ValidationError({"name": "Item name is required."})
+            if PurchasingItem.objects.filter(name__iexact=name, is_active=True).exclude(pk=item.pk).exists():
+                raise ValidationError({"name": "An active stock item with this name already exists."})
+            item.name = name
+        if "sku" in payload:
+            sku = str(payload["sku"]).strip() or None
+            if sku and PurchasingItem.objects.filter(sku__iexact=sku).exclude(pk=item.pk).exists():
+                raise ValidationError({"sku": "This SKU is already in use."})
+            item.sku = sku
+        for field, payload_key in (
+            ("category", "category"),
+            ("description", "description"),
+            ("unit_of_measure", "unit"),
+            ("image_url", "image_url"),
+        ):
+            if payload_key in payload:
+                setattr(item, field, str(payload[payload_key]).strip())
+        if "minimum" in payload:
+            item.reorder_level = inventory_decimal(payload["minimum"], "minimum")
+        if "maximum" in payload:
+            item.maximum_stock = inventory_decimal(payload["maximum"], "maximum")
+        if "reorder_quantity" in payload:
+            item.reorder_quantity = inventory_decimal(payload["reorder_quantity"], "reorder_quantity")
+        if "tracking_method" in payload:
+            tracking = str(payload["tracking_method"])
+            if tracking not in {choice for choice, _ in PurchasingItem.TrackingMethod.choices}:
+                raise ValidationError({"tracking_method": "Choose a valid tracking method."})
+            item.tracking_method = tracking
+        if "preferred_supplier" in payload:
+            item.preferred_supplier = (
+                get_object_or_404(Supplier, pk=payload["preferred_supplier"], is_active=True)
+                if payload["preferred_supplier"] else None
+            )
+        if "storage_location" in payload:
+            item.storage_location = (
+                get_object_or_404(InventoryLocation, pk=payload["storage_location"], is_active=True)
+                if payload["storage_location"] else None
+            )
+        if "linked_menu_product" in payload:
+            linked = (
+                get_object_or_404(Product, pk=payload["linked_menu_product"])
+                if payload["linked_menu_product"] else None
+            )
+            if linked:
+                duplicate = PurchasingItem.objects.filter(
+                    linked_menu_product=linked, is_active=True
+                ).exclude(pk=item.pk).exists()
+                if duplicate:
+                    raise ValidationError({
+                        "linked_menu_product": "This product is already linked to another inventory item."
+                    })
+            item.linked_menu_product = linked
+        if "is_active" in payload:
+            item.is_active = bool(payload["is_active"])
+        item.save()
+        InventoryAuditLog.objects.create(
+            actor=request.user,
+            action="inventory_item_updated",
+            object_type="PurchasingItem",
+            object_id=str(item.pk),
+            details={"name": item.name, "is_active": item.is_active},
+        )
+        return Response({"id": item.pk, "name": item.name, "is_active": item.is_active})
+
+
+class InventoryStockTaking(PurchasingAPIView):
+    roles_by_method = {
+        "GET": READ_ROLES,
+        "POST": (MANAGER, STOREKEEPER),
+    }
+
+    def get(self, request):
+        sessions = StockTakingSession.objects.select_related(
+            "location", "created_by", "approved_by"
+        ).prefetch_related("lines__item")
+        rows = []
+        for session in sessions[:100]:
+            rows.append(
+                {
+                    "id": session.pk,
+                    "reference": session.reference,
+                    "location": session.location.name,
+                    "location_id": session.location_id,
+                    "status": session.status,
+                    "notes": session.notes,
+                    "created_at": session.created_at,
+                    "approved_at": session.approved_at,
+                    "lines": [
+                        {
+                            "item_id": line.item_id,
+                            "item": line.item.name,
+                            "sku": line.item.sku or "",
+                            "system_quantity": str(line.system_quantity),
+                            "physical_quantity": str(line.physical_quantity),
+                            "difference": str(
+                                line.physical_quantity - line.system_quantity
+                            ),
+                            "unit_cost": str(line.unit_cost_ugx),
+                            "value": str(
+                                (line.physical_quantity - line.system_quantity)
+                                * line.unit_cost_ugx
+                            ),
+                            "reason": line.reason,
+                        }
+                        for line in session.lines.all()
+                    ],
+                }
+            )
+        return Response(rows)
+
+    @transaction.atomic
+    def post(self, request):
+        location = get_object_or_404(
+            InventoryLocation,
+            pk=request.data.get("location"),
+            is_active=True,
+        )
+        session = StockTakingSession.objects.create(
+            location=location,
+            notes=str(request.data.get("notes", "")).strip(),
+            created_by=request.user,
+        )
+        payload_lines = request.data.get("lines", [])
+        if not isinstance(payload_lines, list) or not payload_lines:
+            raise ValidationError({"lines": "Add at least one stock count line."})
+        for row in payload_lines:
+            item = get_object_or_404(
+                PurchasingItem.objects.select_for_update(),
+                pk=row.get("item"),
+                is_active=True,
+            )
+            balance = InventoryStockBalance.objects.select_for_update().filter(
+                item=item, location=location
+            ).first()
+            system_quantity = (
+                balance.quantity_on_hand
+                if balance
+                else (
+                    item.quantity_on_hand
+                    if not InventoryStockBalance.objects.filter(item=item).exists()
+                    else Decimal("0")
+                )
+            )
+            physical_quantity = inventory_decimal(
+                row.get("physical_quantity"), "physical_quantity"
+            )
+            if physical_quantity < 0:
+                raise ValidationError(
+                    {"physical_quantity": "Physical quantity cannot be negative."}
+                )
+            unit_cost = (
+                balance.average_unit_cost_ugx
+                if balance
+                else item.average_unit_cost_ugx
+            )
+            StockTakingLine.objects.create(
+                session=session,
+                item=item,
+                system_quantity=system_quantity,
+                physical_quantity=physical_quantity,
+                unit_cost_ugx=unit_cost,
+                reason=str(row.get("reason", "")).strip()[:240],
+            )
+        return Response(
+            {
+                "id": session.pk,
+                "reference": session.reference,
+                "status": session.status,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class InventoryStockTakingAction(PurchasingAPIView):
+    roles_by_method = {"POST": (MANAGER, STOREKEEPER)}
+
+    @transaction.atomic
+    def post(self, request, pk, action):
+        session = get_object_or_404(
+            StockTakingSession.objects.select_for_update().select_related(
+                "location"
+            ).prefetch_related("lines__item"),
+            pk=pk,
+        )
+        if action == "submit":
+            if session.status != StockTakingSession.Status.DRAFT:
+                raise ValidationError({"detail": "Only draft counts can be submitted."})
+            session.status = StockTakingSession.Status.SUBMITTED
+            session.submitted_by = request.user
+            session.submitted_at = timezone.now()
+            session.save(update_fields=("status", "submitted_by", "submitted_at"))
+        elif action == "approve":
+            if not request.user.is_superuser and not request.user.groups.filter(
+                name=MANAGER
+            ).exists():
+                raise ValidationError(
+                    {"detail": "Only inventory managers may approve stock counts."}
+                )
+            if session.status != StockTakingSession.Status.SUBMITTED:
+                raise ValidationError(
+                    {"detail": "A submitted stock count is required before approval."}
+                )
+            for line in session.lines.select_related("item").select_for_update():
+                difference = line.physical_quantity - line.system_quantity
+                if difference == 0:
+                    continue
+                idempotency_key = f"stock-count-{session.pk}-{line.item_id}"
+                existing = InventoryStockMovement.objects.filter(
+                    idempotency_key=idempotency_key
+                ).first()
+                if existing:
+                    line.movement = existing
+                    line.save(update_fields=("movement",))
+                    continue
+                movement = post_inventory_movement(
+                    item=line.item,
+                    location=session.location,
+                    movement_type=(
+                        InventoryStockMovement.MovementType.POSITIVE_ADJUSTMENT
+                        if difference > 0
+                        else InventoryStockMovement.MovementType.NEGATIVE_ADJUSTMENT
+                    ),
+                    quantity_in=difference if difference > 0 else Decimal("0"),
+                    quantity_out=-difference if difference < 0 else Decimal("0"),
+                    unit_cost_ugx=line.unit_cost_ugx,
+                    reason=line.reason or f"Approved stock count {session.reference}",
+                    actor=request.user,
+                    approved_by=request.user,
+                    source_type="stock_taking",
+                    source_id=str(session.pk),
+                    idempotency_key=idempotency_key,
+                )
+                StockAdjustmentRecord.objects.create(
+                    item=line.item,
+                    location=session.location,
+                    system_quantity=line.system_quantity,
+                    actual_quantity=line.physical_quantity,
+                    difference=difference,
+                    reason="physical_count",
+                    notes=line.reason,
+                    adjusted_by=session.created_by,
+                    approved_by=request.user,
+                )
+                line.movement = movement
+                line.save(update_fields=("movement",))
+            session.status = StockTakingSession.Status.APPROVED
+            session.approved_by = request.user
+            session.approved_at = timezone.now()
+            session.save(update_fields=("status", "approved_by", "approved_at"))
+        elif action == "cancel":
+            if session.status == StockTakingSession.Status.APPROVED:
+                raise ValidationError(
+                    {"detail": "Approved stock counts cannot be cancelled."}
+                )
+            session.status = StockTakingSession.Status.CANCELLED
+            session.save(update_fields=("status",))
+        else:
+            raise ValidationError({"action": "Use submit, approve, or cancel."})
+        return Response(
+            {"id": session.pk, "reference": session.reference, "status": session.status}
+        )
+
+
+class InventoryUnitConversions(PurchasingAPIView):
+    roles_by_method = {"GET": READ_ROLES, "POST": (MANAGER, PROCUREMENT)}
+
+    def get(self, request):
+        units = [
+            {"id": row.pk, "code": row.code, "name": row.name, "unit_type": row.unit_type}
+            for row in UnitOfMeasure.objects.all()
+        ]
+        conversions = [
+            {
+                "id": row.pk,
+                "from_unit": row.from_unit.code,
+                "from_unit_id": row.from_unit_id,
+                "to_unit": row.to_unit.code,
+                "to_unit_id": row.to_unit_id,
+                "factor": str(row.factor),
+            }
+            for row in UnitConversion.objects.select_related("from_unit", "to_unit")
+        ]
+        return Response({"units": units, "conversions": conversions})
+
+    @transaction.atomic
+    def post(self, request):
+        from_unit = get_object_or_404(UnitOfMeasure, pk=request.data.get("from_unit"))
+        to_unit = get_object_or_404(UnitOfMeasure, pk=request.data.get("to_unit"))
+        if from_unit.pk == to_unit.pk:
+            raise ValidationError({"to_unit": "Choose a different unit."})
+        try:
+            factor = Decimal(str(request.data.get("factor", "")))
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise ValidationError({"factor": "Enter a valid conversion factor."}) from error
+        if not factor.is_finite() or factor <= 0:
+            raise ValidationError({"factor": "Conversion factor must be greater than zero."})
+        conversion, _ = UnitConversion.objects.update_or_create(
+            from_unit=from_unit,
+            to_unit=to_unit,
+            defaults={"factor": factor},
+        )
+        return Response(
+            {
+                "id": conversion.pk,
+                "from_unit": from_unit.code,
+                "to_unit": to_unit.code,
+                "factor": str(conversion.factor),
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class InventoryLocations(PurchasingAPIView):
@@ -2127,74 +2783,1110 @@ def inventory_movement_table_row(movement):
     ]
 
 
-class InventoryRecipeView(PurchasingAPIView):
-    def get(self, request):
-        recipes = Recipe.objects.select_related("product").prefetch_related(
-            "ingredients__item"
+def recipe_availability(recipe):
+    states = []
+    for ingredient in recipe.ingredients.select_related("item"):
+        required = recipe_quantity_in_item_units(
+            ingredient.quantity / recipe.serving_size,
+            ingredient.unit_of_measure,
+            ingredient.item.unit_of_measure,
         )
+        required *= (
+            Decimal("1") + recipe.wastage_percent / Decimal("100")
+        ) * (
+            Decimal("1") + ingredient.wastage_percent / Decimal("100")
+        )
+        balance = InventoryStockBalance.objects.filter(
+            item=ingredient.item, location__code="MAIN"
+        ).first()
+        available = (
+            balance.quantity_on_hand
+            if balance
+            else ingredient.item.quantity_on_hand
+        )
+        if available < required:
+            status_name = "insufficient"
+        elif (
+            ingredient.item.reorder_level > 0
+            and available <= ingredient.item.reorder_level
+        ):
+            status_name = "limited"
+        else:
+            status_name = "available"
+        states.append(
+            {
+                "item_id": ingredient.item_id,
+                "status": status_name,
+                "required_per_serving": str(required),
+                "available": str(available),
+            }
+        )
+    status_name = (
+        "insufficient"
+        if not states or any(row["status"] == "insufficient" for row in states)
+        else "limited"
+        if any(row["status"] == "limited" for row in states)
+        else "available"
+    )
+    return status_name, states
+
+
+def recipe_version_snapshot(recipe):
+    cost_rows, ingredient_cost, other_cost, total_cost = recipe_cost_components(
+        recipe
+    )
+    ingredients = []
+    for row in cost_rows:
+        ingredient = recipe.ingredients.select_related("item").get(
+            item_id=row["item_id"]
+        )
+        ingredients.append(
+            {
+                **row,
+                "wastage_percent": str(ingredient.wastage_percent),
+                "notes": ingredient.notes,
+            }
+        )
+    return {
+        "recipe": recipe.name,
+        "code": recipe.code or "",
+        "product_id": recipe.product_id,
+        "product": recipe.product.name,
+        "description": recipe.description,
+        "serving_size": str(recipe.serving_size),
+        "preparation_time_minutes": recipe.preparation_time_minutes,
+        "preparation_instructions": recipe.preparation_instructions,
+        "other_cost_ugx": str(other_cost),
+        "wastage_percent": str(recipe.wastage_percent),
+        "ingredients": ingredients,
+        "ingredient_cost_ugx": str(ingredient_cost),
+        "total_cost_ugx": str(total_cost),
+        "selling_price": str(recipe.product.price_ugx),
+    }
+
+
+def serialize_inventory_recipe(recipe):
+    cost_rows, ingredient_cost, other_cost, total_cost = recipe_cost_components(
+        recipe
+    )
+    line_costs = {
+        row["item_id"]: (
+            Decimal(row["total_cost_ugx"]) / recipe.serving_size
+        ).quantize(Decimal("0.01"))
+        for row in cost_rows
+    }
+    ingredients = []
+    for ingredient in recipe.ingredients.select_related("item"):
+        item = ingredient.item
+        required = recipe_quantity_in_item_units(
+            ingredient.quantity / recipe.serving_size,
+            ingredient.unit_of_measure,
+            item.unit_of_measure,
+        )
+        balance = InventoryStockBalance.objects.filter(
+            item=item, location__code="MAIN"
+        ).first()
+        available = (
+            balance.quantity_on_hand if balance else item.quantity_on_hand
+        )
+        status_name = (
+            "out"
+            if available <= 0
+            else "low"
+            if item.reorder_level > 0 and available <= item.reorder_level
+            else "in"
+        )
+        ingredients.append(
+            {
+                "id": ingredient.pk,
+                "item_id": item.pk,
+                "item": item.name,
+                "image_url": item.image_url,
+                "sku": item.sku or "",
+                "category": item.category,
+                "quantity": str(ingredient.quantity),
+                "unit": ingredient.unit_of_measure,
+                "item_unit": item.unit_of_measure,
+                "quantity_per_serving": str(required),
+                "wastage_percent": str(ingredient.wastage_percent),
+                "notes": ingredient.notes,
+                "unit_cost": str(item.average_unit_cost_ugx),
+                "total_cost_ugx": str(line_costs.get(item.pk, Decimal("0"))),
+                "available_stock": str(available),
+                "minimum_stock": str(item.reorder_level),
+                "stock_status": status_name,
+            }
+        )
+    availability, ingredient_states = recipe_availability(recipe)
+    selling_price = Decimal(recipe.product.price_ugx)
+    gross_profit = selling_price - total_cost
+    gross_margin = (
+        (gross_profit / selling_price * Decimal("100")).quantize(Decimal("0.01"))
+        if selling_price
+        else Decimal("0")
+    )
+    return {
+        "id": recipe.pk,
+        "product_id": recipe.product_id,
+        "product": recipe.product.name,
+        "product_image": recipe.product.image_url,
+        "category_id": recipe.product.category_id,
+        "category": recipe.product.category.name,
+        "name": recipe.name or recipe.product.name,
+        "code": recipe.code or "",
+        "description": recipe.description,
+        "selling_price": str(selling_price),
+        "instructions": recipe.preparation_instructions,
+        "serving_size": str(recipe.serving_size),
+        "preparation_time_minutes": recipe.preparation_time_minutes,
+        "other_cost_ugx": str(other_cost),
+        "wastage_percent": str(recipe.wastage_percent),
+        "ingredient_cost_ugx": str(ingredient_cost),
+        "total_cost_ugx": str(total_cost),
+        "gross_profit_ugx": str(gross_profit),
+        "gross_margin_percent": str(gross_margin),
+        "availability": availability,
+        "availability_ingredients": ingredient_states,
+        "auto_unavailable_when_insufficient": recipe.auto_unavailable_when_insufficient,
+        "is_active": recipe.is_active,
+        "updated_at": recipe.updated_at,
+        "created_at": recipe.created_at,
+        "ingredients": ingredients,
+    }
+
+
+def save_inventory_recipe(request, recipe=None):
+    from django.apps import apps
+
+    ProductModel = apps.get_model("core", "Product")
+    payload = dict(request.data)
+    source = None
+    if payload.get("duplicate_from"):
+        source = get_object_or_404(
+            Recipe.objects.select_related("product").prefetch_related(
+                "ingredients__item"
+            ),
+            pk=payload["duplicate_from"],
+        )
+        if not payload.get("ingredients"):
+            payload["ingredients"] = [
+                {
+                    "item": row.item_id,
+                    "quantity": str(row.quantity),
+                    "unit": row.unit_of_measure,
+                    "wastage_percent": str(row.wastage_percent),
+                    "notes": row.notes,
+                }
+                for row in source.ingredients.all()
+            ]
+        for key in (
+            "name",
+            "description",
+            "preparation_instructions",
+            "serving_size",
+            "preparation_time_minutes",
+            "other_cost_ugx",
+            "wastage_percent",
+        ):
+            payload.setdefault(key, getattr(source, key))
+    if recipe is None and payload.get("id"):
+        recipe = get_object_or_404(
+            Recipe.objects.select_for_update().select_related("product"),
+            pk=payload["id"],
+        )
+    if recipe is not None:
+        recipe = Recipe.objects.select_for_update().select_related("product").get(
+            pk=recipe.pk
+        )
+    product_id = payload.get("product", recipe.product_id if recipe else None)
+    product = get_object_or_404(ProductModel, pk=product_id)
+    if (
+        product.product_type
+        not in (ProductModel.ProductType.SELLABLE, ProductModel.ProductType.COMPOSITE)
+        or not product.allow_sales
+    ):
+        raise ValidationError(
+            {"product": "Choose an existing sellable menu product."}
+        )
+    if source and source.product_id == product.pk:
+        raise ValidationError({"product": "Choose a different product for the duplicate recipe."})
+    if recipe is None:
+        recipe = Recipe.objects.select_for_update().filter(product=product).first()
+    if Recipe.objects.filter(product=product).exclude(
+        pk=recipe.pk if recipe else None
+    ).exists():
+        raise ValidationError(
+            {"product": "This menu product already has a recipe."}
+        )
+    is_new = recipe is None
+    if is_new and not payload.get("ingredients"):
+        raise ValidationError({"ingredients": "Add at least one ingredient."})
+    before_snapshot = recipe_version_snapshot(recipe) if recipe else None
+    if recipe is None:
+        recipe = Recipe(product=product, created_by=request.user)
+    elif recipe.product_id != product.pk:
+        recipe.product = product
+    fields = {
+        "name": str(payload.get("name", product.name)).strip() or product.name,
+        "description": str(payload.get("description", recipe.description)),
+        "preparation_instructions": str(
+            payload.get("preparation_instructions", recipe.preparation_instructions)
+        ),
+        "serving_size": payload.get("serving_size", recipe.serving_size),
+        "preparation_time_minutes": payload.get(
+            "preparation_time_minutes", recipe.preparation_time_minutes
+        ),
+        "other_cost_ugx": payload.get("other_cost_ugx", recipe.other_cost_ugx),
+        "wastage_percent": payload.get(
+            "wastage_percent", recipe.wastage_percent
+        ),
+    }
+    for field in ("serving_size", "other_cost_ugx", "wastage_percent"):
+        try:
+            fields[field] = Decimal(str(fields[field]))
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise ValidationError({field: "Enter a valid decimal value."}) from error
+    if fields["serving_size"] <= 0:
+        raise ValidationError({"serving_size": "Serving size must be greater than zero."})
+    if fields["other_cost_ugx"] < 0:
+        raise ValidationError({"other_cost_ugx": "Preparation cost cannot be negative."})
+    if not Decimal("0") <= fields["wastage_percent"] <= Decimal("100"):
+        raise ValidationError({"wastage_percent": "Wastage must be from 0 to 100."})
+    try:
+        fields["preparation_time_minutes"] = int(fields["preparation_time_minutes"])
+    except (TypeError, ValueError) as error:
+        raise ValidationError(
+            {"preparation_time_minutes": "Enter a valid preparation time."}
+        ) from error
+    if fields["preparation_time_minutes"] < 0:
+        raise ValidationError(
+            {"preparation_time_minutes": "Preparation time cannot be negative."}
+        )
+    recipe.product = product
+    for field, value in fields.items():
+        setattr(recipe, field, value)
+    if "code" in payload:
+        recipe.code = str(payload.get("code") or "").strip() or None
+    if "auto_unavailable_when_insufficient" in payload:
+        recipe.auto_unavailable_when_insufficient = bool(
+            payload["auto_unavailable_when_insufficient"]
+        )
+    if "is_active" in payload:
+        recipe.is_active = bool(payload["is_active"])
+    elif not recipe.is_active:
+        recipe.is_active = True
+    if recipe.code and Recipe.objects.filter(code=recipe.code).exclude(
+        pk=recipe.pk
+    ).exists():
+        raise ValidationError({"code": "Recipe code is already in use."})
+    recipe.updated_by = request.user
+    recipe.save()
+
+    ingredient_payload = payload.get("ingredients")
+    if ingredient_payload is not None:
+        if not isinstance(ingredient_payload, list) or not ingredient_payload:
+            raise ValidationError({"ingredients": "Add at least one ingredient."})
+        ingredient_ids = set()
+        new_ingredients = []
+        for index, row in enumerate(ingredient_payload):
+            try:
+                item_id = int(row.get("item"))
+            except (TypeError, ValueError, AttributeError) as error:
+                raise ValidationError(
+                    {"ingredients": f"Ingredient {index + 1} needs an inventory item."}
+                ) from error
+            if item_id in ingredient_ids:
+                raise ValidationError(
+                    {"ingredients": "An ingredient can only appear once per recipe."}
+                )
+            ingredient_ids.add(item_id)
+            item = get_object_or_404(
+                PurchasingItem,
+                pk=item_id,
+                is_active=True,
+                item_type=PurchasingItem.ItemType.STOCK,
+            )
+            try:
+                quantity = Decimal(str(row.get("quantity", "")))
+                wastage_percent = Decimal(str(row.get("wastage_percent", "0")))
+            except (InvalidOperation, TypeError, ValueError) as error:
+                raise ValidationError(
+                    {"ingredients": f"Ingredient {index + 1} has an invalid quantity or wastage."}
+                ) from error
+            if quantity <= 0:
+                raise ValidationError(
+                    {"ingredients": f"Ingredient {index + 1} quantity must be greater than zero."}
+                )
+            if not Decimal("0") <= wastage_percent <= Decimal("100"):
+                raise ValidationError(
+                    {"ingredients": f"Ingredient {index + 1} wastage must be from 0 to 100."}
+                )
+            unit = str(row.get("unit") or item.unit_of_measure).strip()
+            if not unit:
+                raise ValidationError(
+                    {"ingredients": f"Ingredient {index + 1} needs a measurement unit."}
+                )
+            recipe_quantity_in_item_units(quantity, unit, item.unit_of_measure)
+            new_ingredients.append(
+                RecipeIngredient(
+                    recipe=recipe,
+                    item=item,
+                    quantity=quantity,
+                    unit_of_measure=unit,
+                    wastage_percent=wastage_percent,
+                    notes=str(row.get("notes", "")).strip()[:240],
+                )
+            )
+        recipe.ingredients.all().delete()
+        RecipeIngredient.objects.bulk_create(new_ingredients)
+
+    if is_new:
+        version = 1
+        summary = "Recipe created"
+    else:
+        latest_version = recipe.versions.order_by("-version").first()
+        if latest_version is None:
+            version = 2
+            RecipeVersion.objects.create(
+                recipe=recipe,
+                version=1,
+                snapshot=before_snapshot,
+                change_summary="Existing recipe before version history",
+                created_by=request.user,
+            )
+        else:
+            version = latest_version.version + 1
+        summary = str(payload.get("change_summary", "Recipe updated"))[:240]
+    RecipeVersion.objects.create(
+        recipe=recipe,
+        version=version,
+        snapshot=recipe_version_snapshot(recipe),
+        change_summary=summary,
+        created_by=request.user,
+    )
+    first_ingredient = recipe.ingredients.select_related("item").first()
+    if first_ingredient:
+        record_recipe_cost_changes(
+            first_ingredient.item,
+            actor=request.user,
+            reason="recipe_created" if is_new else "recipe_updated",
+            recipe_id=recipe.pk,
+        )
+    for ingredient in recipe.ingredients.select_related("item"):
+        sync_recipe_availability_for_item(ingredient.item)
+    InventoryAuditLog.objects.create(
+        actor=request.user,
+        action="recipe_created" if is_new else "recipe_updated",
+        object_type="Recipe",
+        object_id=str(recipe.id),
+        details={"product": product.id, "version": version},
+    )
+    return recipe, is_new
+
+
+class InventoryRecipeView(PurchasingAPIView):
+    roles_by_method = {
+        "GET": READ_ROLES,
+        "POST": (MANAGER, STOREKEEPER),
+    }
+
+    def get(self, request):
+        recipes = Recipe.objects.select_related(
+            "product", "product__category"
+        ).prefetch_related("ingredients__item")
+        if request.query_params.get("include_inactive") != "true":
+            recipes = recipes.filter(is_active=True)
         product_id = request.query_params.get("product")
         if product_id:
             recipes = recipes.filter(product_id=product_id)
-        rows = []
-        for recipe in recipes:
-            ingredients = [
+        return Response([serialize_inventory_recipe(recipe) for recipe in recipes])
+
+    @transaction.atomic
+    def post(self, request):
+        recipe, is_new = save_inventory_recipe(request)
+        return Response(
+            serialize_inventory_recipe(recipe),
+            status=status.HTTP_201_CREATED if is_new else status.HTTP_200_OK,
+        )
+
+
+class InventoryRecipeDetail(PurchasingAPIView):
+    roles_by_method = {
+        "GET": READ_ROLES,
+        "PATCH": (MANAGER, STOREKEEPER),
+        "DELETE": (MANAGER, STOREKEEPER),
+    }
+
+    def get(self, request, pk):
+        recipe = get_object_or_404(
+            Recipe.objects.select_related("product", "product__category").prefetch_related(
+                "ingredients__item"
+            ),
+            pk=pk,
+        )
+        data = serialize_inventory_recipe(recipe)
+        data["versions"] = [
+            {
+                "version": version.version,
+                "change_summary": version.change_summary,
+                "created_at": version.created_at,
+                "created_by": (
+                    version.created_by.get_full_name()
+                    or version.created_by.username
+                    if version.created_by
+                    else ""
+                ),
+                "snapshot": version.snapshot,
+            }
+            for version in recipe.versions.select_related("created_by").all()
+        ]
+        return Response(data)
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        recipe = get_object_or_404(Recipe, pk=pk)
+        recipe, _ = save_inventory_recipe(request, recipe)
+        return Response(serialize_inventory_recipe(recipe))
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        recipe = get_object_or_404(Recipe.objects.select_for_update(), pk=pk)
+        recipe.is_active = False
+        recipe.updated_by = request.user
+        recipe.save(update_fields=("is_active", "updated_by", "updated_at"))
+        InventoryAuditLog.objects.create(
+            actor=request.user,
+            action="recipe_deactivated",
+            object_type="Recipe",
+            object_id=str(recipe.pk),
+            details={"product": recipe.product_id},
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class InventoryRecipeDashboard(PurchasingAPIView):
+    def get(self, request):
+        from django.apps import apps
+
+        ProductModel = apps.get_model("core", "Product")
+        products = ProductModel.objects.filter(
+            allow_sales=True,
+            product_type__in=(
+                ProductModel.ProductType.SELLABLE,
+                ProductModel.ProductType.COMPOSITE,
+            ),
+        )
+        recipes = Recipe.objects.filter(is_active=True).select_related(
+            "product", "product__category"
+        ).prefetch_related("ingredients__item")
+        serialized = [serialize_inventory_recipe(recipe) for recipe in recipes]
+        configured_ids = recipes.values_list("product_id", flat=True)
+        replenishment = []
+        items = PurchasingItem.objects.filter(
+            is_active=True,
+            item_type=PurchasingItem.ItemType.STOCK,
+            reorder_level__gt=0,
+            quantity_on_hand__lte=F("reorder_level"),
+        ).order_by("quantity_on_hand", "name")
+        for item in items[:10]:
+            replenishment.append(
                 {
-                    "item_id": ingredient.item_id,
-                    "item": ingredient.item.name,
-                    "quantity": str(ingredient.quantity),
-                    "unit": ingredient.unit_of_measure,
-                    "wastage_percent": str(ingredient.wastage_percent),
-                    "unit_cost": str(ingredient.item.average_unit_cost_ugx),
+                    "id": item.pk,
+                    "name": item.name,
+                    "sku": item.sku or "",
+                    "category": item.category,
+                    "image_url": item.image_url,
+                    "quantity": str(item.quantity_on_hand),
+                    "unit": item.unit_of_measure,
+                    "minimum": str(item.reorder_level),
+                    "unit_cost": str(item.average_unit_cost_ugx),
                 }
-                for ingredient in recipe.ingredients.all()
-            ]
+            )
+        updated_costs = RecipeCostHistory.objects.filter(
+            created_at__gte=timezone.now() - timedelta(days=30)
+        ).exclude(reason="recipe_created").values("recipe_id").distinct().count()
+        recently_updated = sorted(
+            serialized,
+            key=lambda row: row["updated_at"],
+            reverse=True,
+        )[:5]
+        return Response(
+            {
+                "total_recipes": Recipe.objects.count(),
+                "configured_recipes": len(serialized),
+                "unconfigured_products": products.exclude(
+                    pk__in=configured_ids
+                ).count(),
+                "total_ingredients": PurchasingItem.objects.filter(
+                    is_active=True,
+                    item_type=PurchasingItem.ItemType.STOCK,
+                ).count(),
+                "low_stock_recipes": sum(
+                    row["availability"] in ("limited", "insufficient")
+                    for row in serialized
+                ),
+                "updated_costs": updated_costs,
+                "recently_updated": recently_updated,
+                "replenishment_items": replenishment,
+            }
+        )
+
+
+class InventoryRecipeIngredients(PurchasingAPIView):
+    roles_by_method = {"POST": (MANAGER, PROCUREMENT, STOREKEEPER)}
+
+    def get(self, request):
+        items = PurchasingItem.objects.filter(
+            is_active=True, item_type=PurchasingItem.ItemType.STOCK
+        ).order_by("name")
+        search = request.query_params.get("q", "").strip()
+        if search:
+            items = items.filter(
+                Q(name__icontains=search)
+                | Q(sku__icontains=search)
+                | Q(category__icontains=search)
+            )
+        category = request.query_params.get("category")
+        if category:
+            items = items.filter(category__iexact=category)
+        rows = []
+        for item in items:
+            latest_supplier_movement = item.inventory_movements.filter(
+                supplier__isnull=False
+            ).select_related("supplier").first()
+            uses = list(
+                RecipeIngredient.objects.filter(
+                    item=item, recipe__is_active=True
+                )
+                .select_related("recipe__product")
+                .values(
+                    "recipe_id",
+                    "recipe__name",
+                    "recipe__product__name",
+                    "quantity",
+                    "unit_of_measure",
+                    "wastage_percent",
+                )
+            )
+            movements = InventoryStockMovement.objects.filter(
+                item=item,
+                source_type__in=("order", "order_cancellation"),
+                consumed_product__isnull=False,
+            )
+            totals = movements.aggregate(
+                quantity_out_total=Sum("quantity_out"),
+                quantity_in_total=Sum("quantity_in"),
+                value_out=Sum("total_value_ugx", filter=Q(quantity_out__gt=0)),
+                value_in=Sum("total_value_ugx", filter=Q(quantity_in__gt=0)),
+            )
+            status_name = (
+                "out"
+                if item.quantity_on_hand <= 0
+                else "low"
+                if item.reorder_level > 0
+                and item.quantity_on_hand <= item.reorder_level
+                else "in"
+            )
             rows.append(
                 {
-                    "id": recipe.id,
-                    "product_id": recipe.product_id,
-                    "product": recipe.product.name,
-                    "selling_price": recipe.product.price_ugx,
-                    "instructions": recipe.preparation_instructions,
-                    "serving_size": str(recipe.serving_size),
-                    "wastage_percent": str(recipe.wastage_percent),
-                    "ingredients": ingredients,
+                    "id": item.pk,
+                    "name": item.name,
+                    "sku": item.sku or "",
+                    "category": item.category,
+                    "image_url": item.image_url,
+                    "quantity": str(item.quantity_on_hand),
+                    "unit": item.unit_of_measure,
+                    "unit_cost": str(item.average_unit_cost_ugx),
+                    "stock_value": str(
+                        item.quantity_on_hand * item.average_unit_cost_ugx
+                    ),
+                    "minimum": str(item.reorder_level),
+                    "supplier": (
+                        latest_supplier_movement.supplier.name
+                        if latest_supplier_movement
+                        else ""
+                    ),
+                    "status": status_name,
+                    "total_consumed": str(
+                        (totals["quantity_out_total"] or Decimal("0"))
+                        - (totals["quantity_in_total"] or Decimal("0"))
+                    ),
+                    "total_consumption_cost": str(
+                        (totals["value_out"] or Decimal("0"))
+                        - (totals["value_in"] or Decimal("0"))
+                    ),
+                    "used_in": [
+                        {
+                            "recipe_id": row["recipe_id"],
+                            "recipe": row["recipe__name"]
+                            or row["recipe__product__name"],
+                            "product": row["recipe__product__name"],
+                            "quantity": str(row["quantity"]),
+                            "unit": row["unit_of_measure"],
+                            "wastage_percent": str(row["wastage_percent"]),
+                        }
+                        for row in uses
+                    ],
                 }
             )
         return Response(rows)
 
     @transaction.atomic
     def post(self, request):
-        from django.apps import apps
-
-        Product = apps.get_model("core", "Product")
-        product = get_object_or_404(Product, pk=request.data.get("product"))
-        recipe, _ = Recipe.objects.select_for_update().get_or_create(product=product)
-        recipe.preparation_instructions = str(
-            request.data.get("preparation_instructions", "")
-        )
-        recipe.serving_size = Decimal(str(request.data.get("serving_size", "1")))
-        recipe.wastage_percent = Decimal(
-            str(request.data.get("wastage_percent", "0"))
-        )
-        recipe.save()
-        recipe.ingredients.all().delete()
-        for row in request.data.get("ingredients", []):
-            item = get_object_or_404(PurchasingItem, pk=row.get("item"), is_active=True)
-            RecipeIngredient.objects.create(
-                recipe=recipe,
-                item=item,
-                quantity=Decimal(str(row.get("quantity", "0"))),
-                unit_of_measure=str(row.get("unit", item.unit_of_measure)),
-                wastage_percent=Decimal(str(row.get("wastage_percent", "0"))),
+        name = str(request.data.get("name", "")).strip()
+        if not name:
+            raise ValidationError({"name": "Ingredient name is required."})
+        duplicate = PurchasingItem.objects.filter(
+            name__iexact=name,
+            item_type=PurchasingItem.ItemType.STOCK,
+            is_active=True,
+        ).first()
+        if duplicate:
+            raise ValidationError(
+                {
+                    "name": (
+                        f"{duplicate.name} already exists in inventory. "
+                        f"Select the existing item instead of creating a duplicate."
+                    ),
+                    "existing_item_id": duplicate.pk,
+                }
             )
-        InventoryAuditLog.objects.create(
-            actor=request.user,
-            action="recipe_updated",
-            object_type="Recipe",
-            object_id=str(recipe.id),
-            details={"product": product.id},
+        serializer = PurchasingItemSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        item = serializer.save()
+        audit(
+            request.user,
+            "purchasing_item",
+            item.pk,
+            "created_from_recipe_workspace",
         )
-        return Response({"id": recipe.id, "product": product.id})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class InventoryRecipeIngredientUsage(PurchasingAPIView):
+    def get(self, request, pk):
+        item = get_object_or_404(PurchasingItem, pk=pk)
+        movements = InventoryStockMovement.objects.filter(
+            item=item,
+            source_type__in=("order", "order_cancellation"),
+            consumed_product__isnull=False,
+        ).select_related("consumed_product").order_by("-created_at")
+        if request.query_params.get("range") or request.query_params.get("start"):
+            start, end = parse_report_dates(request)
+            movements = movements.filter(created_at__date__range=(start, end))
+        order_ids = [
+            int(value)
+            for value in movements.values_list("source_id", flat=True)[:500]
+            if str(value).isdigit()
+        ]
+        order_numbers = dict(
+            Order.objects.filter(pk__in=order_ids).values_list("pk", "number")
+        )
+        rows = [
+            {
+                "movement": movement.reference,
+                "date": movement.created_at,
+                "product": movement.consumed_product.name,
+                "order_id": order_numbers.get(
+                    int(movement.source_id)
+                    if str(movement.source_id).isdigit()
+                    else None,
+                    movement.source_id,
+                ),
+                "movement_type": movement.movement_type,
+                "quantity": str(movement.quantity_out - movement.quantity_in),
+                "unit": item.unit_of_measure,
+                "unit_cost": str(movement.unit_cost_ugx),
+                "total_cost": str(
+                    movement.total_value_ugx
+                    if movement.quantity_out
+                    else -movement.total_value_ugx
+                ),
+            }
+            for movement in movements[:500]
+        ]
+        usage_by_product = {}
+        usage_by_date = {}
+        for movement in movements:
+            sign = Decimal("1") if movement.quantity_out else Decimal("-1")
+            product_row = usage_by_product.setdefault(
+                movement.consumed_product_id,
+                {
+                    "product_id": movement.consumed_product_id,
+                    "product": movement.consumed_product.name,
+                    "quantity": Decimal("0"),
+                    "cost": Decimal("0"),
+                    "transactions": 0,
+                },
+            )
+            product_row["quantity"] += movement.quantity_out - movement.quantity_in
+            product_row["cost"] += movement.total_value_ugx * sign
+            product_row["transactions"] += 1
+            date_key = movement.created_at.date().isoformat()
+            date_row = usage_by_date.setdefault(
+                date_key,
+                {"date": date_key, "quantity": Decimal("0"), "cost": Decimal("0")},
+            )
+            date_row["quantity"] += movement.quantity_out - movement.quantity_in
+            date_row["cost"] += movement.total_value_ugx * sign
+        purchase_history = [
+            {
+                "movement": movement.reference,
+                "date": movement.created_at,
+                "supplier": movement.supplier.name if movement.supplier else "",
+                "transaction": movement.source_id,
+                "quantity": str(movement.quantity_in),
+                "unit_cost": str(movement.unit_cost_ugx),
+                "total_cost": str(movement.total_value_ugx),
+            }
+            for movement in item.inventory_movements.filter(
+                source_type="goods_receipt"
+            ).select_related("supplier").order_by("-created_at")[:100]
+        ]
+        movement_history = [
+            {
+                "movement": movement.reference,
+                "date": movement.created_at,
+                "movement_type": movement.movement_type,
+                "quantity_in": str(movement.quantity_in),
+                "quantity_out": str(movement.quantity_out),
+                "unit_cost": str(movement.unit_cost_ugx),
+                "total_cost": str(movement.total_value_ugx),
+                "reason": movement.reason,
+                "transaction": movement.source_id,
+            }
+            for movement in item.inventory_movements.order_by("-created_at")[:200]
+        ]
+        movement_totals = movements.aggregate(
+            quantity_out_total=Sum("quantity_out"),
+            quantity_in_total=Sum("quantity_in"),
+            value_out=Sum("total_value_ugx", filter=Q(quantity_out__gt=0)),
+            value_in=Sum("total_value_ugx", filter=Q(quantity_in__gt=0)),
+        )
+        return Response(
+            {
+                "ingredient": {
+                    "id": item.pk,
+                    "name": item.name,
+                    "sku": item.sku or "",
+                    "quantity": str(item.quantity_on_hand),
+                    "unit": item.unit_of_measure,
+                },
+                "total_quantity": str(
+                    (movement_totals["quantity_out_total"] or Decimal("0"))
+                    - (movement_totals["quantity_in_total"] or Decimal("0"))
+                ),
+                "total_cost": str(
+                    (movement_totals["value_out"] or Decimal("0"))
+                    - (movement_totals["value_in"] or Decimal("0"))
+                ),
+                "recipes": [
+                    {
+                        "id": ingredient.recipe_id,
+                        "name": ingredient.recipe.name or ingredient.recipe.product.name,
+                        "product": ingredient.recipe.product.name,
+                        "quantity": str(ingredient.quantity),
+                        "unit": ingredient.unit_of_measure,
+                    }
+                    for ingredient in RecipeIngredient.objects.filter(
+                        item=item, recipe__is_active=True
+                    ).select_related("recipe__product")
+                ],
+                "consumption_by_product": [
+                    {
+                        **row,
+                        "quantity": str(row["quantity"]),
+                        "cost": str(row["cost"]),
+                    }
+                    for row in sorted(
+                        usage_by_product.values(),
+                        key=lambda entry: entry["quantity"],
+                        reverse=True,
+                    )
+                ],
+                "consumption_by_date": [
+                    {
+                        **row,
+                        "quantity": str(row["quantity"]),
+                        "cost": str(row["cost"]),
+                    }
+                    for row in sorted(
+                        usage_by_date.values(), key=lambda entry: entry["date"]
+                    )
+                ],
+                "movements": rows,
+                "purchase_history": purchase_history,
+                "movement_history": movement_history,
+            }
+        )
+
+
+class InventoryRecipeReports(PurchasingAPIView):
+    def get(self, request):
+        report_type = request.query_params.get("report", "costing")
+        allowed = {
+            "costing",
+            "profitability",
+            "ingredient_consumption",
+            "most_used",
+            "cost_changes",
+            "wastage",
+            "low_stock",
+            "unconfigured",
+        }
+        if report_type not in allowed:
+            raise ValidationError({"report": "Choose a supported recipe report."})
+        start, end = parse_report_dates(request)
+        product_id = request.query_params.get("product")
+        category_id = request.query_params.get("category")
+        recipes = Recipe.objects.filter(is_active=True).select_related(
+            "product", "product__category"
+        ).prefetch_related("ingredients__item")
+        if product_id:
+            recipes = recipes.filter(product_id=product_id)
+        if category_id:
+            recipes = recipes.filter(product__category_id=category_id)
+        recipe_rows = [serialize_inventory_recipe(recipe) for recipe in recipes]
+        columns = []
+        rows = []
+        if report_type in ("costing", "profitability"):
+            columns = [
+                "Recipe",
+                "Product",
+                "Category",
+                "Ingredient Cost",
+                "Preparation Cost",
+                "Total Cost",
+                "Selling Price",
+                "Gross Profit",
+                "Gross Margin %",
+            ]
+            rows = [
+                {
+                    "recipe": row["name"],
+                    "product": row["product"],
+                    "category": row["category"],
+                    "ingredient_cost_ugx": row["ingredient_cost_ugx"],
+                    "preparation_cost_ugx": row["other_cost_ugx"],
+                    "total_cost_ugx": row["total_cost_ugx"],
+                    "selling_price": row["selling_price"],
+                    "gross_profit_ugx": row["gross_profit_ugx"],
+                    "gross_margin_percent": row["gross_margin_percent"],
+                }
+                for row in recipe_rows
+            ]
+        elif report_type in ("ingredient_consumption", "most_used", "wastage"):
+            movements = InventoryStockMovement.objects.filter(
+                created_at__date__range=(start, end),
+                consumed_product__isnull=False,
+            ).select_related("item", "consumed_product", "location")
+            if report_type == "wastage":
+                movements = movements.filter(
+                    movement_type=InventoryStockMovement.MovementType.WASTAGE
+                )
+            else:
+                movements = movements.filter(
+                    source_type__in=("order", "order_cancellation")
+                )
+            if product_id:
+                movements = movements.filter(consumed_product_id=product_id)
+            if category_id:
+                movements = movements.filter(
+                    consumed_product__category_id=category_id
+                )
+            if report_type == "most_used":
+                grouped = {}
+                for movement in movements:
+                    row = grouped.setdefault(
+                        movement.item_id,
+                        {
+                            "ingredient": movement.item.name,
+                            "quantity": Decimal("0"),
+                            "unit": movement.item.unit_of_measure,
+                            "cost": Decimal("0"),
+                            "transactions": 0,
+                        },
+                    )
+                    direction = Decimal("1") if movement.quantity_out else Decimal("-1")
+                    row["quantity"] += (
+                        movement.quantity_out - movement.quantity_in
+                    )
+                    row["cost"] += movement.total_value_ugx * direction
+                    row["transactions"] += 1
+                columns = ["Ingredient", "Quantity Used", "Unit", "Cost", "Transactions"]
+                rows = [
+                    {
+                        "ingredient": row["ingredient"],
+                        "quantity": str(row["quantity"]),
+                        "unit": row["unit"],
+                        "cost_ugx": str(row["cost"]),
+                        "transactions": row["transactions"],
+                    }
+                    for row in sorted(
+                        grouped.values(),
+                        key=lambda item: item["quantity"],
+                        reverse=True,
+                    )
+                ]
+            else:
+                columns = [
+                    "Date",
+                    "Ingredient",
+                    "Menu Product",
+                    "Order",
+                    "Movement",
+                    "Quantity",
+                    "Unit",
+                    "Cost",
+                ]
+                order_ids = [
+                    int(value)
+                    for value in movements.values_list("source_id", flat=True)
+                    if str(value).isdigit()
+                ]
+                order_numbers = dict(
+                    Order.objects.filter(pk__in=order_ids).values_list("pk", "number")
+                )
+                rows = [
+                    {
+                        "date": movement.created_at.date().isoformat(),
+                        "ingredient": movement.item.name,
+                        "product": movement.consumed_product.name,
+                        "order": order_numbers.get(
+                            int(movement.source_id)
+                            if str(movement.source_id).isdigit()
+                            else None,
+                            movement.source_id,
+                        ),
+                        "movement": movement.movement_type,
+                        "quantity": str(movement.quantity_out - movement.quantity_in),
+                        "unit": movement.item.unit_of_measure,
+                        "cost_ugx": str(
+                            movement.total_value_ugx
+                            if movement.quantity_out
+                            else -movement.total_value_ugx
+                        ),
+                    }
+                    for movement in movements
+                ]
+        elif report_type == "cost_changes":
+            history = RecipeCostHistory.objects.filter(
+                created_at__date__range=(start, end),
+                recipe__is_active=True,
+            ).select_related("recipe__product", "recorded_by")
+            if product_id:
+                history = history.filter(recipe__product_id=product_id)
+            if category_id:
+                history = history.filter(recipe__product__category_id=category_id)
+            columns = ["Date", "Recipe", "Reason", "Ingredient Cost", "Total Cost", "Changed By"]
+            rows = [
+                {
+                    "date": entry.created_at.date().isoformat(),
+                    "recipe": entry.recipe.name or entry.recipe.product.name,
+                    "reason": entry.reason,
+                    "ingredient_cost_ugx": str(entry.ingredient_cost_ugx),
+                    "total_cost_ugx": str(entry.total_cost_ugx),
+                    "changed_by": (
+                        entry.recorded_by.get_full_name()
+                        or entry.recorded_by.username
+                        if entry.recorded_by
+                        else ""
+                    ),
+                }
+                for entry in history
+            ]
+        elif report_type == "low_stock":
+            columns = ["Recipe", "Product", "Availability", "Ingredient", "Stock", "Required", "Unit"]
+            rows = []
+            for recipe in recipe_rows:
+                for ingredient in recipe["ingredients"]:
+                    if ingredient["stock_status"] in ("low", "out"):
+                        rows.append(
+                            {
+                                "recipe": recipe["name"],
+                                "product": recipe["product"],
+                                "availability": recipe["availability"],
+                                "ingredient": ingredient["item"],
+                                "stock": ingredient["available_stock"],
+                                "required": ingredient["quantity_per_serving"],
+                                "unit": ingredient["item_unit"],
+                            }
+                        )
+        else:
+            from django.apps import apps
+
+            ProductModel = apps.get_model("core", "Product")
+            configured = Recipe.objects.filter(is_active=True).values("product_id")
+            products = ProductModel.objects.filter(
+                allow_sales=True,
+                product_type__in=(
+                    ProductModel.ProductType.SELLABLE,
+                    ProductModel.ProductType.COMPOSITE,
+                ),
+            ).exclude(pk__in=configured).select_related("category")
+            if product_id:
+                products = products.filter(pk=product_id)
+            if category_id:
+                products = products.filter(category_id=category_id)
+            columns = ["Product", "Category", "Selling Price", "SKU"]
+            rows = [
+                {
+                    "product": product.name,
+                    "category": product.category.name,
+                    "selling_price": str(product.price_ugx),
+                    "sku": product.sku,
+                }
+                for product in products
+            ]
+
+        export_format = request.query_params.get("export")
+        if export_format:
+            data_rows = [[csv_safe_value(value) for value in columns]]
+            data_rows.extend(
+                [
+                    [
+                        csv_safe_value(value)
+                        for value in row.values()
+                    ]
+                    for row in rows
+                ]
+            )
+            if export_format == "csv":
+                output = HttpResponse(content_type="text/csv; charset=utf-8")
+                output["Content-Disposition"] = (
+                    f'attachment; filename="recipe-{report_type}-{start}-{end}.csv"'
+                )
+                writer = csv.writer(output)
+                writer.writerows(data_rows)
+                return output
+            if export_format == "xlsx":
+                return HttpResponse(
+                    report_xlsx(data_rows),
+                    content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={
+                        "Content-Disposition": (
+                            f'attachment; filename="recipe-{report_type}-{start}-{end}.xlsx"'
+                        )
+                    },
+                )
+            if export_format == "pdf":
+                return FileResponse(
+                    BytesIO(report_pdf(data_rows, report_type, start, end)),
+                    as_attachment=True,
+                    filename=f"recipe-{report_type}-{start}-{end}.pdf",
+                    content_type="application/pdf",
+                )
+            raise ValidationError({"export": "Choose csv, xlsx, or pdf."})
+        return Response(
+            {
+                "report": report_type,
+                "start": start,
+                "end": end,
+                "columns": columns,
+                "rows": rows,
+                "summary": {"rows": len(rows)},
+            }
+        )
 
 
 class InventoryLossCreate(PurchasingAPIView):

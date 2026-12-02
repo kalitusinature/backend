@@ -571,7 +571,10 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
             PurchasingItem,
             StockDeduction,
         )
-        from purchasing.services import post_inventory_movement
+        from purchasing.services import (
+            post_inventory_movement,
+            recipe_quantity_in_item_units,
+        )
 
         if order.status not in (
             Order.Status.ACCEPTED,
@@ -591,21 +594,51 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
         )
         for order_item in order.items.select_related("product").all():
             product = order_item.product
-            if not product or not product.track_stock:
+            if not product or (
+                not product.track_stock and not product.recipe_enabled
+            ):
                 continue
             expected_stage = stage_status.get(product.stock_deduction_stage)
             if expected_stage != order.status:
                 continue
-            if product.product_type == Product.ProductType.COMPOSITE:
+            if (
+                product.product_type == Product.ProductType.COMPOSITE
+                or product.recipe_enabled
+            ):
                 recipe = getattr(product, "inventory_recipe", None)
-                if not recipe:
-                    continue
+                if (
+                    not recipe
+                    or not recipe.is_active
+                    or not recipe.ingredients.exists()
+                ):
+                    raise ValidationError(
+                        {
+                            "inventory": (
+                                f"An active recipe with ingredients is required for "
+                                f"{product.name} before its order can advance."
+                            )
+                        }
+                    )
                 for ingredient in recipe.ingredients.select_related("item"):
-                    quantity = ingredient.quantity * Decimal(order_item.quantity)
-                    quantity *= Decimal("1") + ingredient.wastage_percent / Decimal("100")
+                    quantity = recipe_quantity_in_item_units(
+                        ingredient.quantity / recipe.serving_size,
+                        ingredient.unit_of_measure,
+                        ingredient.item.unit_of_measure,
+                    ) * Decimal(order_item.quantity)
+                    wastage_factor = (
+                        (Decimal("1") + recipe.wastage_percent / Decimal("100"))
+                        * (Decimal("1") + ingredient.wastage_percent / Decimal("100"))
+                        - Decimal("1")
+                    )
+                    wastage_quantity = quantity * wastage_factor
                     balance = InventoryStockBalance.objects.filter(
                         item=ingredient.item, location=location
                     ).first()
+                    unit_cost = (
+                        balance.average_unit_cost_ugx
+                        if balance
+                        else ingredient.item.average_unit_cost_ugx
+                    )
                     post_inventory_movement(
                         item=ingredient.item,
                         location=location,
@@ -615,21 +648,30 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
                             else InventoryStockMovement.MovementType.SALES
                         ),
                         quantity_out=quantity,
-                        unit_cost_ugx=(
-                            balance.average_unit_cost_ugx
-                            if balance
-                            else ingredient.item.average_unit_cost_ugx
-                        ),
+                        unit_cost_ugx=unit_cost,
                         reason=f"Recipe consumption for order {order.number}",
                         actor=self.request.user,
                         source_type="order",
                         source_id=str(order.id),
-                        idempotency_key=(
-                            f"order:{order.id}:{order_item.id}:{ingredient.item_id}"
-                        ),
+                        idempotency_key=f"order:{order.id}:{order_item.id}:{ingredient.item_id}:consumption",
                         consumed_product=product,
                         department=order.order_type,
                     )
+                    if wastage_quantity:
+                        post_inventory_movement(
+                            item=ingredient.item,
+                            location=location,
+                            movement_type=InventoryStockMovement.MovementType.WASTAGE,
+                            quantity_out=wastage_quantity,
+                            unit_cost_ugx=unit_cost,
+                            reason=f"Planned recipe wastage for order {order.number}",
+                            actor=self.request.user,
+                            source_type="order",
+                            source_id=str(order.id),
+                            idempotency_key=f"order:{order.id}:{order_item.id}:{ingredient.item_id}:wastage",
+                            consumed_product=product,
+                            department=order.order_type,
+                        )
             else:
                 purchasing_item = PurchasingItem.objects.filter(
                     linked_menu_product=product
@@ -684,6 +726,66 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
                 ),
                 robust=True,
             )
+        if (
+            updated.status == Order.Status.CANCELLED
+            and previous_status != Order.Status.CANCELLED
+        ):
+            self._reverse_inventory_for_cancelled_order(updated, previous_status)
+
+    def _reverse_inventory_for_cancelled_order(self, order, previous_status):
+        from purchasing.models import InventoryStockMovement
+        from purchasing.services import post_inventory_movement
+
+        movements = InventoryStockMovement.objects.filter(
+            source_type="order",
+            source_id=str(order.pk),
+            quantity_out__gt=0,
+            reversal_of__isnull=True,
+        ).select_related("item", "location", "consumed_product", "batch")
+        was_prepared = previous_status in (
+            Order.Status.PREPARING,
+            Order.Status.READY,
+            Order.Status.COMPLETED,
+        )
+        for movement in movements:
+            if movement.reversal_movements.exists():
+                continue
+            reason = (
+                f"Cancellation reversal for order {order.number}"
+                if not was_prepared
+                else f"Cancellation after preparation for order {order.number}"
+            )
+            post_inventory_movement(
+                item=movement.item,
+                location=movement.location,
+                movement_type=InventoryStockMovement.MovementType.REVERSAL,
+                quantity_in=movement.quantity_out,
+                unit_cost_ugx=movement.unit_cost_ugx,
+                reason=reason,
+                actor=self.request.user,
+                source_type="order_cancellation",
+                source_id=str(order.pk),
+                idempotency_key=f"order-cancel:{order.pk}:{movement.pk}:reversal",
+                batch=movement.batch,
+                consumed_product=movement.consumed_product,
+                department=movement.department,
+                reversal_of=movement,
+            )
+            if was_prepared:
+                post_inventory_movement(
+                    item=movement.item,
+                    location=movement.location,
+                    movement_type=InventoryStockMovement.MovementType.WASTAGE,
+                    quantity_out=movement.quantity_out,
+                    unit_cost_ugx=movement.unit_cost_ugx,
+                    reason=f"Prepared stock wasted after cancellation of order {order.number}",
+                    actor=self.request.user,
+                    source_type="order_cancellation",
+                    source_id=str(order.pk),
+                    idempotency_key=f"order-cancel:{order.pk}:{movement.pk}:wastage",
+                    consumed_product=movement.consumed_product,
+                    department=movement.department,
+                )
 
 
 class StaffProductListCreate(StaffApiMixin, generics.ListCreateAPIView):
