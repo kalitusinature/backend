@@ -68,6 +68,47 @@ class PurchasingApiTests(TestCase):
         )
         self.cash_account = FinanceAccount.objects.get(code="1000")
 
+    def test_purchasing_overview_date_filter_applies_to_trend_and_recent_purchases(self):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        SupplierInvoice.objects.create(
+            supplier=self.supplier,
+            supplier_invoice_number="FILTER-OLD-001",
+            invoice_date=yesterday,
+            total_ugx=Decimal("1000.00"),
+            status=SupplierInvoice.Status.UNPAID,
+        )
+        SupplierInvoice.objects.create(
+            supplier=self.supplier,
+            supplier_invoice_number="FILTER-TODAY-001",
+            invoice_date=today,
+            total_ugx=Decimal("500.00"),
+            status=SupplierInvoice.Status.UNPAID,
+        )
+
+        response = self.client.get(
+            "/api/v1/staff/purchasing/overview/",
+            {
+                "range": "custom",
+                "start": today.isoformat(),
+                "end": today.isoformat(),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            Decimal(response.data["metrics"]["total_purchases_ugx"]),
+            Decimal("500.00"),
+        )
+        self.assertEqual(
+            sum(Decimal(row["total"]) for row in response.data["monthly_trend"]),
+            Decimal("500.00"),
+        )
+        self.assertEqual(
+            [row["supplier_invoice_number"] for row in response.data["recent_purchases"]],
+            ["FILTER-TODAY-001"],
+        )
+
     def create_order(self):
         response = self.client.post(
             "/api/v1/staff/purchasing/purchase-orders/",

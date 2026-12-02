@@ -996,13 +996,13 @@ class SupplierDashboard(PurchasingAPIView):
             )
         )
         monthly = (
-            posted_invoices.filter(invoice_date__gte=end - timedelta(days=365))
+            period_invoices
             .annotate(month=TruncMonth("invoice_date"))
             .values("month")
             .annotate(total=Sum("total_ugx"), count=Count("id"))
             .order_by("month")
         )
-        recent_invoices = posted_invoices.select_related("supplier").order_by(
+        recent_invoices = period_invoices.select_related("supplier").order_by(
             "-invoice_date", "-pk"
         )[:6]
         unpaid = [
