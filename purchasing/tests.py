@@ -37,6 +37,7 @@ from .models import (
     RecipeIngredient,
     RecipeVersion,
     StockAdjustmentRecord,
+    StaffEmployeeAssignmentHistory,
     StaffManagementAuditLog,
     Supplier,
     SupplierInvoice,
@@ -1372,6 +1373,215 @@ class StaffManagementFoundationApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400, response.data)
         self.assertFalse(FinanceEmployee.objects.filter(employee_number="KAL-EMP-002").exists())
+
+
+class StaffOrganizationManagementApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="organization-hr",
+            password="organization-hr-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="HR Manager"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+        self.departments_url = "/api/v1/staff/purchasing/staff-management/departments/"
+        self.positions_url = "/api/v1/staff/purchasing/staff-management/positions/"
+        self.employees_url = "/api/v1/staff/purchasing/staff-management/employees/"
+
+    def create_department(self, name):
+        response = self.client.post(
+            self.departments_url,
+            {"name": name},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data
+
+    def create_position(self, department_id, name):
+        response = self.client.post(
+            self.positions_url,
+            {"department_id": department_id, "name": name},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data
+
+    def create_employee(self, employee_number, department_id=None, position_id=None):
+        return self.client.post(
+            self.employees_url,
+            {
+                "first_name": "Test",
+                "last_name": employee_number,
+                "employee_number": employee_number,
+                "department_id": department_id,
+                "position_id": position_id,
+                "basic_salary_ugx": "0",
+            },
+            format="json",
+        )
+
+    def test_suggested_departments_are_idempotent_and_codes_are_generated(self):
+        first = self.client.put(self.departments_url, {}, format="json")
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data["created_count"], 12)
+
+        second = self.client.put(self.departments_url, {}, format="json")
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertEqual(second.data["created_count"], 0)
+        self.assertEqual(FinanceDepartment.objects.count(), 12)
+
+        kitchen = FinanceDepartment.objects.get(name="Kitchen")
+        self.assertEqual(kitchen.code, "KITCHEN")
+        duplicate = self.client.post(
+            self.departments_url,
+            {"name": "kitchen", "code": "OTHER"},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+    def test_assignments_counts_history_filters_and_safe_deactivation(self):
+        kitchen = self.create_department("Kitchen")
+        farm = self.create_department("Farm & Livestock")
+        cook = self.create_position(kitchen["id"], "Cook")
+        farm_manager = self.create_position(farm["id"], "Farm Manager")
+        kitchen_cook = self.create_position(kitchen["id"], "Head Chef")
+        reports_to = self.client.patch(
+            f"{self.positions_url}{cook['id']}/",
+            {"reports_to_id": kitchen_cook["id"]},
+            format="json",
+        )
+        self.assertEqual(reports_to.status_code, 200, reports_to.data)
+        reporting_cycle = self.client.patch(
+            f"{self.positions_url}{kitchen_cook['id']}/",
+            {"reports_to_id": cook["id"]},
+            format="json",
+        )
+        self.assertEqual(reporting_cycle.status_code, 400)
+        duplicate = self.client.post(
+            self.positions_url,
+            {"name": "Cook", "department_id": kitchen["id"]},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+        employee_response = self.create_employee("ORG-EMP-001", kitchen["id"], cook["id"])
+        self.assertEqual(employee_response.status_code, 201, employee_response.data)
+        employee_id = employee_response.data["id"]
+        department_update = self.client.patch(
+            f"{self.departments_url}{kitchen['id']}/",
+            {
+                "manager_id": employee_id,
+                "description": "Kitchen production and service.",
+            },
+            format="json",
+        )
+        self.assertEqual(department_update.status_code, 200, department_update.data)
+        self.assertEqual(department_update.data["manager_id"], employee_id)
+        self.assertEqual(department_update.data["description"], "Kitchen production and service.")
+        kitchen_detail = self.client.get(f"{self.departments_url}{kitchen['id']}/")
+        self.assertEqual(kitchen_detail.data["employee_count"], 1)
+        self.assertEqual(kitchen_detail.data["active_employee_count"], 1)
+        self.assertEqual(kitchen_detail.data["positions"][0]["employee_count"], 1)
+        position_detail = self.client.get(f"{self.positions_url}{cook['id']}/")
+        self.assertEqual(position_detail.status_code, 200, position_detail.data)
+        self.assertEqual(position_detail.data["employees"][0]["id"], employee_id)
+        overview = self.client.get(
+            "/api/v1/staff/purchasing/staff-management/overview/"
+        )
+        self.assertEqual(overview.status_code, 200, overview.data)
+        self.assertEqual(overview.data["total_departments"], 2)
+        self.assertEqual(overview.data["employees_assigned"], 1)
+
+        blocked_deactivation = self.client.patch(
+            f"{self.departments_url}{kitchen['id']}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(blocked_deactivation.status_code, 400)
+        self.assertEqual(int(blocked_deactivation.data["active_employee_count"]), 1)
+        self.assertTrue(FinanceDepartment.objects.get(pk=kitchen["id"]).is_active)
+
+        transfer = self.client.patch(
+            f"{self.employees_url}{employee_id}/",
+            {
+                "department_id": farm["id"],
+                "position_id": farm_manager["id"],
+                "assignment_reason": "Transferred to farm operations",
+            },
+            format="json",
+        )
+        self.assertEqual(transfer.status_code, 200, transfer.data)
+        self.assertEqual(FinanceDepartment.objects.get(pk=kitchen["id"]).employees.count(), 0)
+        self.assertEqual(FinanceDepartment.objects.get(pk=farm["id"]).employees.count(), 1)
+        self.assertEqual(FinanceJobPosition.objects.get(pk=cook["id"]).employees.count(), 0)
+        self.assertEqual(FinanceJobPosition.objects.get(pk=farm_manager["id"]).employees.count(), 1)
+
+        promotion = self.client.patch(
+            f"{self.employees_url}{employee_id}/",
+            {"position_id": kitchen_cook["id"], "department_id": kitchen["id"]},
+            format="json",
+        )
+        self.assertEqual(promotion.status_code, 200, promotion.data)
+        self.assertEqual(
+            StaffEmployeeAssignmentHistory.objects.filter(employee_id=employee_id).count(),
+            3,
+        )
+        employee_detail = self.client.get(f"{self.employees_url}{employee_id}/")
+        self.assertEqual(len(employee_detail.data["assignment_history"]), 3)
+        self.assertEqual(employee_detail.data["assignment_history"][1]["reason"], "Transferred to farm operations")
+
+        search = self.client.get(self.departments_url, {"q": "KITCH", "status": "active"})
+        self.assertEqual([row["id"] for row in search.data], [kitchen["id"]])
+        position_search = self.client.get(self.positions_url, {"q": cook["code"]})
+        self.assertEqual([row["id"] for row in position_search.data], [cook["id"]])
+
+    def test_inactive_records_are_excluded_from_new_employee_assignments(self):
+        department = self.create_department("Reception")
+        position = self.create_position(department["id"], "Receptionist")
+        employee = self.create_employee("ORG-EMP-002", department["id"], position["id"])
+        self.assertEqual(employee.status_code, 201, employee.data)
+        employee_id = employee.data["id"]
+        inactive_employee = self.client.patch(
+            f"{self.employees_url}{employee_id}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(inactive_employee.status_code, 200, inactive_employee.data)
+        inactive_position = self.client.patch(
+            f"{self.positions_url}{position['id']}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(inactive_position.status_code, 200, inactive_position.data)
+        retained_employee_update = self.client.patch(
+            f"{self.employees_url}{employee_id}/",
+            {"basic_salary_ugx": "1000"},
+            format="json",
+        )
+        self.assertEqual(retained_employee_update.status_code, 200, retained_employee_update.data)
+        create_employee = self.create_employee("ORG-EMP-003", department["id"], position["id"])
+        self.assertEqual(create_employee.status_code, 400, create_employee.data)
+
+        active_positions = self.client.get(self.positions_url, {"status": "active"})
+        self.assertEqual(active_positions.data, [])
+        inactive_department = self.client.patch(
+            f"{self.departments_url}{department['id']}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(inactive_department.status_code, 200, inactive_department.data)
+        retained_department_update = self.client.patch(
+            f"{self.employees_url}{employee_id}/",
+            {"basic_salary_ugx": "2000"},
+            format="json",
+        )
+        self.assertEqual(retained_department_update.status_code, 200, retained_department_update.data)
+        employee_in_inactive_department = self.create_employee("ORG-EMP-004", department["id"])
+        self.assertEqual(employee_in_inactive_department.status_code, 400)
 
 
 class ExternalBusinessOrderApiTests(TestCase):

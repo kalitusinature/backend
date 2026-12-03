@@ -7,6 +7,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q, Sum
 from django.utils import timezone
+from django.utils.text import slugify
 
 
 class SupplierCategory(models.Model):
@@ -1339,6 +1340,7 @@ class InventoryAuditLog(models.Model):
 class FinanceDepartment(models.Model):
     name = models.CharField(max_length=120, unique=True)
     code = models.CharField(max_length=32, unique=True)
+    description = models.TextField(blank=True)
     manager = models.ForeignKey(
         "FinanceEmployee",
         on_delete=models.SET_NULL,
@@ -1348,9 +1350,16 @@ class FinanceDepartment(models.Model):
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["name"]
+
+    def save(self, *args, **kwargs):
+        self.updated_at = timezone.now()
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"updated_at"}
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name
@@ -1358,14 +1367,24 @@ class FinanceDepartment(models.Model):
 
 class FinanceJobPosition(models.Model):
     name = models.CharField(max_length=120)
+    code = models.CharField(max_length=32, unique=True, blank=True)
     department = models.ForeignKey(
         FinanceDepartment,
         on_delete=models.PROTECT,
         related_name="positions",
     )
+    job_description = models.TextField(blank=True)
     responsibilities = models.TextField(blank=True)
+    reports_to = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="direct_reports",
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["department__name", "name"]
@@ -1378,6 +1397,32 @@ class FinanceJobPosition(models.Model):
 
     def __str__(self):
         return f"{self.name} — {self.department.name}"
+
+    def save(self, *args, **kwargs):
+        self.updated_at = timezone.now()
+        if self.code:
+            self.code = self.code.strip().upper()
+        else:
+            department_code = FinanceDepartment.objects.only("code").get(
+                pk=self.department_id
+            ).code
+            title_code = slugify(self.name).replace("-", "_").upper()
+            base = f"{department_code}_{title_code}".strip("_")[:32].rstrip("_")
+            base = base or "POSITION"
+            self.code = base
+            suffix_number = 2
+            while FinanceJobPosition.objects.filter(code__iexact=self.code).exclude(
+                pk=self.pk
+            ).exists():
+                suffix = f"_{suffix_number}"
+                self.code = f"{base[:32 - len(suffix)].rstrip('_')}{suffix}"
+                suffix_number += 1
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {
+                "code",
+                "updated_at",
+            }
+        super().save(*args, **kwargs)
 
 
 class FinanceExpenseCategory(models.Model):
@@ -1956,6 +2001,62 @@ class StaffManagementAuditLog(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+class StaffEmployeeAssignmentHistory(models.Model):
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="assignment_history",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="staff_assignment_changes",
+    )
+    previous_department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="previous_employee_assignments",
+    )
+    new_department = models.ForeignKey(
+        FinanceDepartment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="new_employee_assignments",
+    )
+    previous_position = models.ForeignKey(
+        FinanceJobPosition,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="previous_employee_assignments",
+    )
+    new_position = models.ForeignKey(
+        FinanceJobPosition,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="new_employee_assignments",
+    )
+    previous_department_name = models.CharField(max_length=120, blank=True)
+    new_department_name = models.CharField(max_length=120, blank=True)
+    previous_position_name = models.CharField(max_length=120, blank=True)
+    new_position_name = models.CharField(max_length=120, blank=True)
+    reason = models.CharField(max_length=255, blank=True)
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-changed_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["employee", "-changed_at"],
+                name="purchasing__employe_85bd09_idx",
+            ),
+        ]
 
 
 class PayrollPeriod(models.Model):
