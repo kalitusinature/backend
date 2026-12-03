@@ -103,6 +103,31 @@ class PurchasingApiTests(TestCase):
         self.assertIn("name", duplicate.data)
         self.assertEqual(InventoryLocation.objects.filter(name__iexact="Kitchen Annex").count(), 1)
 
+    def test_inventory_item_sku_is_generated_when_not_supplied(self):
+        ingredient = self.client.post(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {
+                "name": "Rosemary",
+                "category": "Herbs",
+                "item_type": "stock",
+                "unit_of_measure": "bunch",
+            },
+            format="json",
+        )
+
+        self.assertEqual(ingredient.status_code, 201, ingredient.data)
+        self.assertRegex(ingredient.data["sku"], r"^INV-[A-F0-9]{6}$")
+
+        stock_item = self.client.post(
+            "/api/v1/staff/purchasing/inventory/stock/",
+            {"name": "Bar towels", "unit": "each"},
+            format="json",
+        )
+
+        self.assertEqual(stock_item.status_code, 201, stock_item.data)
+        self.assertRegex(stock_item.data["sku"], r"^INV-[A-F0-9]{6}$")
+        self.assertNotEqual(ingredient.data["sku"], stock_item.data["sku"])
+
     def test_purchasing_overview_date_filter_applies_to_trend_and_recent_purchases(self):
         today = date.today()
         yesterday = today - timedelta(days=1)

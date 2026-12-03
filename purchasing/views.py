@@ -98,6 +98,7 @@ from .services import (
     audit,
     confirm_goods_receipt,
     decide_purchase_order,
+    generate_purchasing_item_sku,
     mark_purchase_order_ordered,
     post_purchase_return,
     post_supplier_invoice,
@@ -1646,6 +1647,8 @@ class InventoryStockList(PurchasingAPIView):
         item_type = str(payload.get("item_type", "stock"))
         if item_type not in ("stock", "service"):
             raise ValidationError({"item_type": "Choose stock or service."})
+        if not sku:
+            sku = generate_purchasing_item_sku(name, item_type)
         tracking_method = str(payload.get("tracking_method", "standard"))
         valid_tracking = {choice for choice, _ in PurchasingItem.TrackingMethod.choices}
         if tracking_method not in valid_tracking:
@@ -1934,6 +1937,8 @@ class InventoryStockDetail(PurchasingAPIView):
             item.linked_menu_product = linked
         if "is_active" in payload:
             item.is_active = bool(payload["is_active"])
+        if not item.sku:
+            item.sku = generate_purchasing_item_sku(item.name, item.item_type)
         item.save()
         if old_image_public_id and old_image_public_id != item.image_public_id:
             transaction.on_commit(

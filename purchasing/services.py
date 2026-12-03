@@ -1,4 +1,5 @@
 from decimal import Decimal, ROUND_HALF_UP
+from uuid import uuid4
 
 from django.db import transaction
 from django.db.models import Sum
@@ -34,6 +35,15 @@ from .models import (
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
+
+
+def generate_purchasing_item_sku(name, item_type=PurchasingItem.ItemType.STOCK):
+    item_prefix = "SRV" if item_type == PurchasingItem.ItemType.SERVICE else "INV"
+    for _ in range(5):
+        sku = f"{item_prefix}-{uuid4().hex[:6].upper()}"
+        if not PurchasingItem.objects.filter(sku__iexact=sku).exists():
+            return sku
+    raise ValidationError({"sku": "Could not generate a unique item code. Please try again."})
 
 
 def purchasing_settings():

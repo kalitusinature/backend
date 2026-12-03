@@ -31,6 +31,7 @@ from .models import (
     SupplierInvoiceLine,
     SupplierPayment,
 )
+from .services import generate_purchasing_item_sku
 
 CENT = Decimal("0.01")
 
@@ -155,6 +156,13 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         image_file = validated_data.pop("image_file", None)
         validated_data.pop("remove_image", None)
+        if not str(validated_data.get("sku") or "").strip():
+            validated_data["sku"] = generate_purchasing_item_sku(
+                validated_data["name"],
+                validated_data.get(
+                    "item_type", PurchasingItem.ItemType.STOCK
+                ),
+            )
         item = super().create(validated_data)
         if image_file:
             result = _upload_cloudinary_image(
@@ -171,6 +179,11 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
         remove_image = validated_data.pop("remove_image", False)
         old_image_public_id = instance.image_public_id
 
+        if not instance.sku and not str(validated_data.get("sku") or "").strip():
+            validated_data["sku"] = generate_purchasing_item_sku(
+                validated_data.get("name", instance.name),
+                validated_data.get("item_type", instance.item_type),
+            )
         if image_file:
             validated_data.pop("image_url", None)
         elif remove_image:
