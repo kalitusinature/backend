@@ -5,6 +5,13 @@ from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import serializers
 
+from core.staff_api_serializers import (
+    ImageFileField,
+    _delete_cloudinary_image,
+    _new_image_public_id,
+    _upload_cloudinary_image,
+)
+
 from .models import (
     FinanceAccount,
     GoodsReceipt,
@@ -86,6 +93,8 @@ class SupplierSerializer(serializers.ModelSerializer):
 
 
 class PurchasingItemSerializer(serializers.ModelSerializer):
+    image_file = ImageFileField(required=False, write_only=True)
+    remove_image = serializers.BooleanField(required=False, write_only=True)
     linked_menu_product_name = serializers.CharField(
         source="linked_menu_product.name", read_only=True
     )
@@ -104,6 +113,8 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
             "item_type",
             "unit_of_measure",
             "image_url",
+            "image_file",
+            "remove_image",
             "linked_menu_product",
             "linked_menu_product_name",
             "expense_account",
@@ -121,6 +132,10 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "quantity_on_hand", "average_unit_cost_ugx")
 
     def validate(self, attrs):
+        if attrs.get("image_file") and attrs.get("remove_image"):
+            raise serializers.ValidationError(
+                {"remove_image": "Upload a replacement or remove the current image, not both."}
+            )
         item_type = attrs.get("item_type", getattr(self.instance, "item_type", None))
         if (
             self.instance
@@ -135,6 +150,53 @@ class PurchasingItemSerializer(serializers.ModelSerializer):
             attrs["average_unit_cost_ugx"] = Decimal("0")
             attrs["linked_menu_product"] = None
         return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        image_file = validated_data.pop("image_file", None)
+        validated_data.pop("remove_image", None)
+        item = super().create(validated_data)
+        if image_file:
+            result = _upload_cloudinary_image(
+                image_file, _new_image_public_id("inventory_items")
+            )
+            item.image_url = result["secure_url"]
+            item.image_public_id = result["public_id"]
+            item.save(update_fields=("image_url", "image_public_id", "updated_at"))
+        return item
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        image_file = validated_data.pop("image_file", None)
+        remove_image = validated_data.pop("remove_image", False)
+        old_image_public_id = instance.image_public_id
+
+        if image_file:
+            validated_data.pop("image_url", None)
+        elif remove_image:
+            validated_data["image_url"] = ""
+            validated_data["image_public_id"] = ""
+        elif (
+            "image_url" in validated_data
+            and validated_data["image_url"] != instance.image_url
+            and old_image_public_id
+        ):
+            validated_data["image_public_id"] = ""
+
+        item = super().update(instance, validated_data)
+        if image_file:
+            result = _upload_cloudinary_image(
+                image_file, _new_image_public_id("inventory_items")
+            )
+            item.image_url = result["secure_url"]
+            item.image_public_id = result["public_id"]
+            item.save(update_fields=("image_url", "image_public_id", "updated_at"))
+
+        if old_image_public_id and old_image_public_id != item.image_public_id:
+            transaction.on_commit(
+                lambda: _delete_cloudinary_image(old_image_public_id)
+            )
+        return item
 
 
 class PurchaseOrderLineSerializer(serializers.ModelSerializer):

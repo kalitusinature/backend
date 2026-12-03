@@ -73,6 +73,36 @@ class PurchasingApiTests(TestCase):
         )
         self.cash_account = FinanceAccount.objects.get(code="1000")
 
+    def test_inventory_location_can_be_created_and_duplicate_name_is_rejected(self):
+        response = self.client.post(
+            "/api/v1/staff/purchasing/inventory/locations/",
+            {
+                "name": "Kitchen Annex",
+                "code": "KITCHEN-ANNEX",
+                "location_type": "kitchen",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["name"], "Kitchen Annex")
+        self.assertEqual(response.data["location_type"], "kitchen")
+        self.assertTrue(response.data["is_active"])
+
+        duplicate = self.client.post(
+            "/api/v1/staff/purchasing/inventory/locations/",
+            {
+                "name": "kitchen annex",
+                "code": "KITCHEN-ANNEX-2",
+                "location_type": "store",
+            },
+            format="json",
+        )
+
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn("name", duplicate.data)
+        self.assertEqual(InventoryLocation.objects.filter(name__iexact="Kitchen Annex").count(), 1)
+
     def test_purchasing_overview_date_filter_applies_to_trend_and_recent_purchases(self):
         today = date.today()
         yesterday = today - timedelta(days=1)
@@ -217,6 +247,101 @@ class PurchasingApiTests(TestCase):
         )
         self.assertEqual(totals["debits"], Decimal("4000.00"))
         self.assertEqual(totals["credits"], Decimal("4000.00"))
+
+    def test_purchasing_item_patch_uploads_and_removes_image_files(self):
+        image = SimpleUploadedFile(
+            "rice.webp",
+            b"webp-image",
+            content_type="image/webp",
+        )
+        self.item.image_url = "https://res.cloudinary.com/test/old-rice.webp"
+        self.item.image_public_id = "kalitusi/inventory_items/old-rice"
+        self.item.save(update_fields=("image_url", "image_public_id", "updated_at"))
+        with (
+            patch(
+                "purchasing.serializers._upload_cloudinary_image",
+                return_value={
+                    "secure_url": "https://res.cloudinary.com/test/new-rice.webp",
+                    "public_id": "kalitusi/inventory_items/new-rice",
+                },
+            ) as upload,
+            patch("purchasing.serializers._delete_cloudinary_image") as delete,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(
+                f"/api/v1/staff/purchasing/items/{self.item.pk}/",
+                {"image_file": image},
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.item.refresh_from_db()
+        self.assertEqual(
+            self.item.image_url,
+            "https://res.cloudinary.com/test/new-rice.webp",
+        )
+        self.assertEqual(
+            self.item.image_public_id,
+            "kalitusi/inventory_items/new-rice",
+        )
+        upload.assert_called_once()
+        delete.assert_called_once_with("kalitusi/inventory_items/old-rice")
+
+        with (
+            patch("purchasing.serializers._delete_cloudinary_image") as delete,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(
+                f"/api/v1/staff/purchasing/items/{self.item.pk}/",
+                {"remove_image": "true"},
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.image_url, "")
+        self.assertEqual(self.item.image_public_id, "")
+        delete.assert_called_once_with("kalitusi/inventory_items/new-rice")
+
+    def test_inventory_recipe_ingredient_create_uploads_image_file(self):
+        image = SimpleUploadedFile(
+            "ingredient.webp",
+            b"webp-image",
+            content_type="image/webp",
+        )
+        with patch(
+            "purchasing.serializers._upload_cloudinary_image",
+            return_value={
+                "secure_url": "https://res.cloudinary.com/test/ingredient.webp",
+                "public_id": "kalitusi/inventory_items/ingredient",
+            },
+        ) as upload:
+            response = self.client.post(
+                "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+                {
+                    "name": "Image Ingredient",
+                    "sku": "IMAGE-INGREDIENT",
+                    "category": "Produce",
+                    "item_type": "stock",
+                    "unit_of_measure": "kg",
+                    "reorder_level": "2",
+                    "is_active": "true",
+                    "image_file": image,
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        item = PurchasingItem.objects.get(pk=response.data["id"])
+        self.assertEqual(
+            item.image_url,
+            "https://res.cloudinary.com/test/ingredient.webp",
+        )
+        self.assertEqual(
+            item.image_public_id,
+            "kalitusi/inventory_items/ingredient",
+        )
+        upload.assert_called_once()
 
     def test_invoice_payment_and_reversal_preserve_balances(self):
         order = self.order_and_receipt()

@@ -2216,13 +2216,31 @@ class InventoryLocations(PurchasingAPIView):
         code = str(request.data.get("code", "")).strip()
         if not name or not code:
             raise ValidationError({"detail": "Name and code are required."})
+        if len(name) > 120 or len(code) > 32:
+            raise ValidationError({"detail": "Location name or code is too long."})
+        location_type = str(request.data.get("location_type", "store")).strip() or "store"
+        valid_location_types = {
+            value for value, _label in InventoryLocation._meta.get_field("location_type").choices
+        }
+        if location_type not in valid_location_types:
+            raise ValidationError({"location_type": "Select a valid inventory location type."})
+        if InventoryLocation.objects.filter(name__iexact=name).exists():
+            raise ValidationError({"name": "An inventory location with this name already exists."})
+        if InventoryLocation.objects.filter(code__iexact=code).exists():
+            raise ValidationError({"code": "An inventory location with this code already exists."})
         location = InventoryLocation.objects.create(
             name=name,
             code=code,
-            location_type=str(request.data.get("location_type", "store")),
+            location_type=location_type,
         )
         return Response(
-            {"id": location.id, "name": location.name, "code": location.code},
+            {
+                "id": location.id,
+                "name": location.name,
+                "code": location.code,
+                "location_type": location.location_type,
+                "is_active": location.is_active,
+            },
             status=status.HTTP_201_CREATED,
         )
 
