@@ -18,12 +18,9 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from purchasing.models import FinanceEmployee
-
 from .communication_services import (
     ACTIVE_CALL_STATUSES,
     CALL_RING_TTL,
-    active_employee_for_user,
     active_staff_user,
     call_payload,
     communication_settings_payload,
@@ -76,10 +73,9 @@ class StaffCommunicationAPIView(APIView):
     permission_classes = (StaffCommunicationPermission,)
 
     def require_member(self, user):
-        employee = active_employee_for_user(user)
-        if not employee:
-            raise PermissionDenied("Link this login to an active employee record before using staff communications.")
-        return employee
+        if not user.is_active or not user.is_staff:
+            raise PermissionDenied("An active staff login is required to use staff communications.")
+        return user
 
     def require_feature(self, feature):
         config = get_communication_settings()
@@ -239,30 +235,32 @@ class StaffCommunicationDirectory(StaffCommunicationAPIView):
         ):
             raise PermissionDenied("Staff communications are disabled in Settings.")
         query = request.query_params.get("q", "").strip()[:100]
-        employees = FinanceEmployee.objects.filter(
+        staff_users = User.objects.filter(
             is_active=True,
-            user__isnull=False,
-            user__is_active=True,
-            user__is_staff=True,
-        ).exclude(user=request.user).select_related(
-            "user",
-            "department",
-            "position",
-            "user__communication_presence",
+            is_staff=True,
+        ).exclude(
+            Q(pk=request.user.pk) | Q(staff_profile__must_change_password=True)
+        ).select_related(
+            "finance_employee",
+            "finance_employee__department",
+            "finance_employee__position",
+            "communication_presence",
         )
         if query:
-            employees = employees.filter(
-                Q(name__icontains=query)
-                | Q(user__username__icontains=query)
-                | Q(user__email__icontains=query)
-                | Q(department__name__icontains=query)
-                | Q(position__name__icontains=query)
+            staff_users = staff_users.filter(
+                Q(first_name__icontains=query)
+                | Q(last_name__icontains=query)
+                | Q(username__icontains=query)
+                | Q(email__icontains=query)
+                | Q(finance_employee__name__icontains=query)
+                | Q(finance_employee__department__name__icontains=query)
+                | Q(finance_employee__position__name__icontains=query)
             )
         now = timezone.now()
         return Response(
             [
-                user_display_payload(employee.user, now=now)
-                for employee in employees.order_by("name")[:100]
+                user_display_payload(user, now=now)
+                for user in staff_users.order_by("first_name", "last_name", "username")[:100]
             ]
         )
 
@@ -281,7 +279,13 @@ class StaffCommunicationConversations(StaffCommunicationAPIView):
             conversation = membership.conversation
             partner = (
                 conversation.participants.exclude(user=request.user)
-                .select_related("user", "user__communication_presence")
+                .select_related(
+                    "user",
+                    "user__finance_employee",
+                    "user__finance_employee__department",
+                    "user__finance_employee__position",
+                    "user__communication_presence",
+                )
                 .first()
             )
             if not partner:

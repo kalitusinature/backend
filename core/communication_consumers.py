@@ -6,8 +6,6 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 from django.utils import timezone
 
-from purchasing.models import FinanceEmployee
-
 from .models import (
     StaffCommunicationPresence,
     StaffCommunicationSocketTicket,
@@ -104,7 +102,6 @@ class StaffCommunicationConsumer(AsyncJsonWebsocketConsumer):
             if (
                 not user.is_active
                 or not user.is_staff
-                or not FinanceEmployee.objects.filter(user=user, is_active=True).exists()
                 or StaffProfile.objects.filter(
                     user=user,
                     must_change_password=True,

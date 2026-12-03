@@ -97,34 +97,67 @@ class StaffCommunicationApiTests(TestCase):
         )
         self.assertEqual(denied.status_code, 404)
 
-    def test_message_validation_and_unlinked_staff_access_are_enforced(self):
+    def test_unlinked_staff_can_communicate_and_directory_shows_name_and_username(self):
         unlinked = User.objects.create_user(
             username="unlinked",
             password="staff-password",
             is_staff=True,
+            first_name="Morgan",
+            last_name="Unlinked",
+        )
+        another_unlinked = User.objects.create_user(
+            username="another.staff",
+            password="staff-password",
+            is_staff=True,
+            first_name="Taylor",
+            last_name="Staff",
         )
         unlinked_client = authenticated_client(unlinked)
         response = unlinked_client.get(f"{COMMUNICATIONS_URL}directory/")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200, response.data)
+        directory_user = next(
+            user for user in response.data if user["id"] == another_unlinked.pk
+        )
+        self.assertEqual(directory_user["name"], "Taylor Staff")
+        self.assertEqual(directory_user["username"], "another.staff")
+        self.assertTrue(any(user["id"] == self.alice.pk for user in response.data))
 
-        conversation = self.alice_client.post(
+        conversation = unlinked_client.post(
             f"{COMMUNICATIONS_URL}conversations/",
-            {"user_id": self.bob.pk},
+            {"user_id": another_unlinked.pk},
             format="json",
         )
+        self.assertEqual(conversation.status_code, 200, conversation.data)
+        self.assertEqual(conversation.data["user"]["name"], "Taylor Staff")
+        self.assertEqual(conversation.data["user"]["username"], "another.staff")
         conversation_id = conversation.data["id"]
-        empty_message = self.alice_client.post(
+        empty_message = unlinked_client.post(
             f"{COMMUNICATIONS_URL}conversations/{conversation_id}/messages/",
             {"content": "  "},
             format="json",
         )
         self.assertEqual(empty_message.status_code, 400)
-        too_long = self.alice_client.post(
+        too_long = unlinked_client.post(
             f"{COMMUNICATIONS_URL}conversations/{conversation_id}/messages/",
             {"content": "x" * 4001},
             format="json",
         )
         self.assertEqual(too_long.status_code, 400)
+        sent = unlinked_client.post(
+            f"{COMMUNICATIONS_URL}conversations/{conversation_id}/messages/",
+            {"content": "Hello, Taylor."},
+            format="json",
+        )
+        self.assertEqual(sent.status_code, 201, sent.data)
+
+        non_staff = User.objects.create_user(
+            username="not-staff",
+            password="customer-password",
+        )
+        non_staff_response = authenticated_client(non_staff).get(
+            f"{COMMUNICATIONS_URL}directory/"
+        )
+        self.assertEqual(non_staff_response.status_code, 403)
 
     def test_communication_settings_are_admin_controlled_and_preferences_persist(self):
         non_admin_settings = self.alice_client.get(f"{COMMUNICATIONS_URL}settings/")
@@ -395,7 +428,11 @@ class StaffCommunicationWebSocketTests(TransactionTestCase):
     def test_socket_ticket_is_one_time_and_presence_updates_on_connect(self):
         from kalitusi_backend.asgi import application
 
-        user = create_linked_staff("socket-user", "Socket User")
+        user = User.objects.create_user(
+            username="socket-user",
+            password="staff-password",
+            is_staff=True,
+        )
         client = authenticated_client(user)
         ticket_response = client.post(f"{COMMUNICATIONS_URL}socket-ticket/", {}, format="json")
         self.assertEqual(ticket_response.status_code, 200, ticket_response.data)

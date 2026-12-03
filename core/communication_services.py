@@ -10,8 +10,6 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from purchasing.models import FinanceEmployee
-
 from .models import (
     StaffCommunicationCall,
     StaffCommunicationCallEvent,
@@ -88,24 +86,14 @@ def voice_feature_enabled(settings_record=None):
     )
 
 
-def active_employee_for_user(user):
-    if not user.is_active or not user.is_staff:
-        return None
-    return (
-        FinanceEmployee.objects.filter(user=user, is_active=True)
-        .select_related("department", "position")
-        .first()
-    )
-
-
 def active_staff_user(user_id):
     return (
         get_user_model()._default_manager.filter(
             pk=user_id,
             is_active=True,
             is_staff=True,
-            finance_employee__is_active=True,
         )
+        .exclude(staff_profile__must_change_password=True)
         .select_related("finance_employee", "finance_employee__department", "finance_employee__position")
         .first()
     )
