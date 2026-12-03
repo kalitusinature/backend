@@ -770,6 +770,90 @@ class StaffProfile(models.Model):
         return f"Staff profile for {self.user.get_username()}"
 
 
+class ResortConfiguration(models.Model):
+    class DateFormat(models.TextChoices):
+        DAY_MONTH_YEAR = "DMY", "DD/MM/YYYY"
+        MONTH_DAY_YEAR = "MDY", "MM/DD/YYYY"
+        YEAR_MONTH_DAY = "YMD", "YYYY-MM-DD"
+
+    class TimeFormat(models.TextChoices):
+        TWELVE_HOUR = "12h", "12-hour"
+        TWENTY_FOUR_HOUR = "24h", "24-hour"
+
+    business_name = models.CharField(max_length=160, default="Kalitusi Nature Resort")
+    trading_name = models.CharField(max_length=160, blank=True)
+    business_logo_url = models.URLField(max_length=1000, blank=True)
+    business_logo_public_id = models.CharField(max_length=255, blank=True)
+    business_address = models.TextField(blank=True)
+    district = models.CharField(max_length=120, blank=True)
+    city = models.CharField(max_length=120, blank=True)
+    country = models.CharField(max_length=120, default="Uganda")
+    business_phone = models.CharField(max_length=40, blank=True)
+    business_email = models.EmailField(blank=True)
+    website = models.URLField(max_length=255, blank=True)
+    registration_number = models.CharField(max_length=120, blank=True)
+    tax_identification_number = models.CharField(max_length=80, blank=True)
+    business_description = models.TextField(blank=True)
+    authorized_representative = models.CharField(max_length=160, blank=True)
+    default_currency = models.CharField(max_length=3, default="UGX")
+    date_format = models.CharField(
+        max_length=3,
+        choices=DateFormat.choices,
+        default=DateFormat.DAY_MONTH_YEAR,
+    )
+    time_format = models.CharField(
+        max_length=3,
+        choices=TimeFormat.choices,
+        default=TimeFormat.TWENTY_FOUR_HOUR,
+    )
+    time_zone = models.CharField(max_length=64, default="Africa/Kampala")
+    financial_year_start_month = models.PositiveSmallIntegerField(
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(12)],
+    )
+    number_locale = models.CharField(max_length=16, default="en-UG")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_resort_configurations",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "resort configuration"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def current(cls):
+        configuration, _ = cls.objects.get_or_create(pk=1)
+        return configuration
+
+
+class SystemSettingsAuditLog(models.Model):
+    category = models.CharField(max_length=32)
+    target_type = models.CharField(max_length=32)
+    target_id = models.CharField(max_length=64, blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    source = models.CharField(max_length=64, default="settings")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="system_settings_audit_logs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["category", "-created_at"]),
+        ]
+
+
 class StaffPushSubscription(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

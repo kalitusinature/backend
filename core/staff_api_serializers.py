@@ -6,10 +6,12 @@ import cloudinary
 import cloudinary.uploader
 from django.conf import settings
 from django.contrib.auth import get_user_model, password_validation
+from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Sum
 from rest_framework import serializers
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import (
     Category,
@@ -21,6 +23,7 @@ from .models import (
     OrderItem,
     Payment,
     Product,
+    ResortConfiguration,
     SalesDocument,
     SalesDocumentLine,
 )
@@ -183,6 +186,7 @@ class StaffAccountSerializer(serializers.ModelSerializer):
 
 class StaffUserSerializer(serializers.ModelSerializer):
     must_change_password = serializers.SerializerMethodField()
+    roles = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -197,6 +201,7 @@ class StaffUserSerializer(serializers.ModelSerializer):
             "date_joined",
             "last_login",
             "must_change_password",
+            "roles",
         )
         read_only_fields = fields
 
@@ -204,16 +209,33 @@ class StaffUserSerializer(serializers.ModelSerializer):
         profile = getattr(user, "staff_profile", None)
         return bool(profile and profile.must_change_password)
 
+    def get_roles(self, user):
+        return list(user.groups.order_by("name").values_list("name", flat=True))
+
 
 class StaffCreateSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     email = serializers.EmailField(required=False, allow_blank=True)
     first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
     last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    roles = serializers.ListField(
+        child=serializers.CharField(max_length=150), required=False, default=list
+    )
 
     def validate_username(self, value):
         if User._default_manager.filter(username=value).exists():
             raise serializers.ValidationError("A user with this username already exists.")
+        return value
+
+    def validate_roles(self, value):
+        if len(set(value)) != len(value):
+            raise serializers.ValidationError("Choose each role only once.")
+        existing = set(Group.objects.filter(name__in=value).values_list("name", flat=True))
+        missing = sorted(set(value) - existing)
+        if missing:
+            raise serializers.ValidationError(
+                f"Unknown role(s): {', '.join(missing)}."
+            )
         return value
 
 
@@ -246,7 +268,86 @@ class StaffAccountPasswordSerializer(StaffCurrentPasswordSerializer):
 
 
 class StaffStatusSerializer(serializers.Serializer):
-    is_active = serializers.BooleanField()
+    is_active = serializers.BooleanField(required=False)
+    roles = serializers.ListField(
+        child=serializers.CharField(max_length=150), required=False
+    )
+
+    def validate_roles(self, value):
+        if len(set(value)) != len(value):
+            raise serializers.ValidationError("Choose each role only once.")
+        existing = set(Group.objects.filter(name__in=value).values_list("name", flat=True))
+        missing = sorted(set(value) - existing)
+        if missing:
+            raise serializers.ValidationError(
+                f"Unknown role(s): {', '.join(missing)}."
+            )
+        return value
+
+
+class ResortConfigurationSerializer(serializers.ModelSerializer):
+    image_file = ImageFileField(required=False, write_only=True)
+    remove_logo = serializers.BooleanField(required=False, write_only=True)
+
+    class Meta:
+        model = ResortConfiguration
+        fields = (
+            "business_name",
+            "trading_name",
+            "business_logo_url",
+            "business_address",
+            "district",
+            "city",
+            "country",
+            "business_phone",
+            "business_email",
+            "website",
+            "registration_number",
+            "tax_identification_number",
+            "business_description",
+            "authorized_representative",
+            "default_currency",
+            "date_format",
+            "time_format",
+            "time_zone",
+            "financial_year_start_month",
+            "number_locale",
+            "image_file",
+            "remove_logo",
+            "updated_at",
+        )
+        read_only_fields = ("business_logo_url", "updated_at")
+
+    def validate_business_name(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("Business name cannot be blank.")
+        return value.strip()
+
+    def validate_default_currency(self, value):
+        if value != "UGX":
+            raise serializers.ValidationError(
+                "Only UGX is supported until multi-currency conversion is available."
+            )
+        return value
+
+    def validate_number_locale(self, value):
+        if value not in {"en-UG", "en-US"}:
+            raise serializers.ValidationError("Choose a supported number locale.")
+        return value
+
+    def validate_time_zone(self, value):
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as error:
+            raise serializers.ValidationError("Choose a valid time zone.") from error
+        return value
+
+    def validate(self, attrs):
+        if attrs.get("image_file") and attrs.get("remove_logo"):
+            raise serializers.ValidationError(
+                {"remove_logo": "Upload a logo or remove the current logo, not both."}
+            )
+        return attrs
 
 
 class StaffCategorySerializer(serializers.ModelSerializer):

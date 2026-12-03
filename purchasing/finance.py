@@ -1,4 +1,5 @@
 from decimal import Decimal, InvalidOperation
+from datetime import date
 from io import BytesIO, StringIO
 import csv
 
@@ -26,7 +27,13 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from core.models import LodgeReservation, Order, Payment, SalesDocument
+from core.models import (
+    LodgeReservation,
+    Order,
+    Payment,
+    ResortConfiguration,
+    SalesDocument,
+)
 from .models import (
     AccountingPeriod,
     BusinessLiability,
@@ -154,11 +161,20 @@ class FinanceAPIView(APIView):
 
 class FinanceOverview(FinanceAPIView):
     def get(self, request):
-        start = parse_date_or_today(request.query_params.get("start"), "start")
-        end = parse_date_or_today(
-            request.query_params.get("end"),
-            "end",
-        )
+        start_value = request.query_params.get("start")
+        end_value = request.query_params.get("end")
+        if not start_value and not end_value:
+            today = timezone.localdate()
+            configuration = ResortConfiguration.objects.filter(pk=1).first()
+            start_month = (
+                configuration.financial_year_start_month if configuration else 1
+            )
+            start_year = today.year if today.month >= start_month else today.year - 1
+            start = date(start_year, start_month, 1)
+            end = today
+        else:
+            start = parse_date_or_today(start_value, "start")
+            end = parse_date_or_today(end_value, "end")
         if start > end:
             raise ValidationError({"start": "Start date must be before end date."})
 

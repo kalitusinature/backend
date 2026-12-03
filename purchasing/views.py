@@ -28,6 +28,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import Category, Order, OrderItem, Product
+from core.settings_audit import record_settings_change
 from core.staff_api_serializers import (
     ImageFileField,
     _delete_cloudinary_image,
@@ -911,7 +912,22 @@ class PurchasingSettingsView(PurchasingAPIView):
             settings_obj, data=request.data, partial=True
         )
         serializer.is_valid(raise_exception=True)
+        previous = PurchasingSettingsSerializer(settings_obj).data
         settings_obj = serializer.save(updated_by=request.user)
+        current = PurchasingSettingsSerializer(settings_obj).data
+        changes = {
+            field: {"old": previous[field], "new": current[field]}
+            for field in serializer.validated_data
+            if previous[field] != current[field]
+        }
+        record_settings_change(
+            request.user,
+            "accounting",
+            "purchasing_settings",
+            settings_obj.pk,
+            changes,
+            source="purchasing_settings",
+        )
         audit(request.user, "purchasing_settings", settings_obj.pk, "updated")
         return Response(serializer.data)
 

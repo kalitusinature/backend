@@ -22,7 +22,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .models import Order, Payment, PaymentReceipt
+from .models import Order, Payment, PaymentReceipt, ResortConfiguration
 
 FOREST = colors.HexColor("#174b3a")
 TEAL = colors.HexColor("#008b92")
@@ -80,6 +80,21 @@ def _build_pdf(
     balance: int,
 ) -> bytes:
     target = payment.order or payment.reservation
+    configuration = ResortConfiguration.objects.filter(pk=1).first()
+    business_name = (
+        configuration.business_name if configuration else "Kalitusi Nature Resort"
+    )
+    business_phone = (
+        configuration.business_phone
+        if configuration and configuration.business_phone
+        else "+256 772 957 573"
+    )
+    business_email = (
+        configuration.business_email if configuration else ""
+    )
+    business_logo_url = (
+        configuration.business_logo_url if configuration else ""
+    )
     buffer = BytesIO()
     styles = getSampleStyleSheet()
     styles.add(
@@ -142,16 +157,19 @@ def _build_pdf(
     def paragraph(value, style="ReceiptCell"):
         return _paragraph(value, styles[style])
 
-    logo_path = (
-        settings.BASE_DIR
-        / "core"
-        / "static"
-        / "core"
-        / "Kalitusi_Nature_Resort_Sunset_Logo.png"
-    )
-    if not logo_path.is_file():
-        raise FileNotFoundError(f"Receipt logo is missing: {logo_path}")
-    logo = Image(str(logo_path), width=50 * mm, height=20 * mm, kind="proportional")
+    logo_source = business_logo_url
+    if not logo_source:
+        logo_path = (
+            settings.BASE_DIR
+            / "core"
+            / "static"
+            / "core"
+            / "Kalitusi_Nature_Resort_Sunset_Logo.png"
+        )
+        if not logo_path.is_file():
+            raise FileNotFoundError(f"Receipt logo is missing: {logo_path}")
+        logo_source = str(logo_path)
+    logo = Image(logo_source, width=50 * mm, height=20 * mm, kind="proportional")
 
     doc = SimpleDocTemplate(
         buffer,
@@ -161,18 +179,33 @@ def _build_pdf(
         topMargin=15 * mm,
         bottomMargin=18 * mm,
         title=f"Payment Receipt {receipt_number}",
-        author="Kalitusi Nature Resort",
+        author=business_name,
     )
+    business_details = [
+        paragraph(business_name.upper(), "ReceiptTitle"),
+        paragraph(f"Phone: {business_phone}", "ReceiptSubtitle"),
+        paragraph(
+            configuration.business_address
+            if configuration and configuration.business_address
+            else (
+                configuration.business_description
+                if configuration and configuration.business_description
+                else "Experience Nature. Experience Kalitusi."
+            ),
+            "ReceiptSubtitle",
+        ),
+    ]
+    if business_email:
+        business_details.append(paragraph(business_email, "ReceiptSubtitle"))
+    if configuration and configuration.website:
+        business_details.append(paragraph(configuration.website, "ReceiptSubtitle"))
+
     story = [
         Table(
             [
                 [
                     logo,
-                    [
-                        paragraph("KALITUSI NATURE RESORT", "ReceiptTitle"),
-                        paragraph("WhatsApp: +256 772 957 573", "ReceiptSubtitle"),
-                        paragraph("Experience Nature. Experience Kalitusi.", "ReceiptSubtitle"),
-                    ],
+                    business_details,
                     [
                         paragraph("PAYMENT RECEIPT", "ReceiptSection"),
                         paragraph(receipt_number),
@@ -361,7 +394,7 @@ def _build_pdf(
                     paragraph("VERIFY THIS RECEIPT", "ReceiptSection"),
                     paragraph(
                         "Scan the QR code to confirm this receipt was issued by "
-                        "Kalitusi Nature Resort. Verification does not reveal "
+                        f"{business_name}. Verification does not reveal "
                         "customer or transaction details.",
                         "ReceiptSubtitle",
                     ),
@@ -385,7 +418,7 @@ def _build_pdf(
             verification_table,
             Spacer(1, 5 * mm),
             paragraph(
-                "Thank you for choosing Kalitusi Nature Resort.",
+                f"Thank you for choosing {business_name}.",
                 "ReceiptSmallCenter",
             ),
         ]
@@ -397,7 +430,7 @@ def _build_pdf(
         canvas.line(18 * mm, 13 * mm, A4[0] - 18 * mm, 13 * mm)
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(MUTED)
-        canvas.drawString(18 * mm, 8 * mm, "Experience Nature. Experience Kalitusi.")
+        canvas.drawString(18 * mm, 8 * mm, business_name)
         canvas.drawRightString(A4[0] - 18 * mm, 8 * mm, f"Page {document.page}")
         canvas.restoreState()
 

@@ -1,6 +1,7 @@
 import csv
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO, StringIO
+from xml.sax.saxutils import escape as xml_escape
 
 from django.db import transaction
 from django.db.models import Q, Sum
@@ -19,7 +20,14 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.models import Order, OrderItem, Product, SalesDocument, SalesDocumentLine
+from core.models import (
+    Order,
+    OrderItem,
+    Product,
+    ResortConfiguration,
+    SalesDocument,
+    SalesDocumentLine,
+)
 from .models import (
     ExternalOrderActivity,
     ExternalOrderDelivery,
@@ -1029,8 +1037,42 @@ class ExternalOrderInvoiceDownload(APIView):
             bottomMargin=16 * mm,
         )
         styles = getSampleStyleSheet()
+        configuration = ResortConfiguration.objects.filter(pk=1).first()
+        business_name = (
+            configuration.business_name
+            if configuration
+            else "Kalitusi Nature Resort"
+        )
         story = [
-            Paragraph("Kalitusi Nature Resort", styles["Title"]),
+            Paragraph(xml_escape(business_name), styles["Title"]),
+            *(
+                [
+                    Paragraph(xml_escape(configuration.business_address), styles["Normal"])
+                ]
+                if configuration and configuration.business_address
+                else []
+            ),
+            *(
+                [
+                    Paragraph(xml_escape(configuration.business_phone), styles["Normal"])
+                ]
+                if configuration and configuration.business_phone
+                else []
+            ),
+            *(
+                [
+                    Paragraph(xml_escape(configuration.business_email), styles["Normal"])
+                ]
+                if configuration and configuration.business_email
+                else []
+            ),
+            *(
+                [
+                    Paragraph(xml_escape(configuration.website), styles["Normal"])
+                ]
+                if configuration and configuration.website
+                else []
+            ),
             Paragraph("Sales Invoice", styles["Heading2"]),
             Paragraph(f"Invoice: {invoice.number}", styles["Normal"]),
             Paragraph(f"Order: {order.number}", styles["Normal"]),

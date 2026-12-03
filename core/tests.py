@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -33,13 +34,16 @@ from .models import (
     Payment,
     PaymentReceipt,
     Product,
+    ResortConfiguration,
     SalesDocument,
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
     SupportTicket,
+    SystemSettingsAuditLog,
 )
 from .email_notifications import (
+    _send_email,
     notify_order_created,
     notify_order_updated,
     notify_reservation_status,
@@ -3679,3 +3683,177 @@ class CustomerReviewApiTests(TestCase):
                 for call in send_email.call_args_list
             )
         )
+
+
+class SystemSettingsApiTests(TestCase):
+    def setUp(self):
+        cache.delete("system_settings.time_zone")
+        self.client = APIClient()
+        self.admin = get_user_model().objects.create_superuser(
+            username="settings-admin",
+            email="admin@example.com",
+            password="test-password",
+        )
+        self.staff = get_user_model().objects.create_user(
+            username="settings-staff",
+            password="test-password",
+            is_staff=True,
+        )
+
+    def tearDown(self):
+        cache.delete("system_settings.time_zone")
+
+    def test_staff_can_read_configuration_but_only_superusers_can_update(self):
+        self.client.force_authenticate(self.staff)
+        response = self.client.get("/api/v1/staff/settings/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["configuration"]["default_currency"], "UGX")
+        self.assertFalse(response.data["capabilities"]["can_manage_business"])
+
+        denied = self.client.patch(
+            "/api/v1/staff/settings/",
+            {"business_name": "Changed Resort"},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(
+            ResortConfiguration.objects.get(pk=1).business_name,
+            "Kalitusi Nature Resort",
+        )
+
+    def test_superuser_updates_general_preferences_and_audit(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            "/api/v1/staff/settings/",
+            {
+                "date_format": "YMD",
+                "time_format": "12h",
+                "time_zone": "UTC",
+                "financial_year_start_month": 7,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["configuration"]["date_format"], "YMD")
+        self.assertEqual(response.data["configuration"]["financial_year_start_month"], 7)
+        audit = SystemSettingsAuditLog.objects.get(category="general")
+        self.assertEqual(audit.actor, self.admin)
+        self.assertEqual(audit.changes["time_zone"]["new"], "UTC")
+
+    def test_non_ugx_currency_is_rejected_to_prevent_mislabelled_amounts(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            "/api/v1/staff/settings/",
+            {"default_currency": "USD"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("default_currency", response.data)
+
+    def test_superuser_can_assign_existing_roles_and_role_changes_are_audited(self):
+        role, _ = Group.objects.get_or_create(name="Purchasing Accountant")
+        self.client.force_authenticate(self.admin)
+        role_list = self.client.get("/api/v1/staff/account-roles/")
+        self.assertEqual(role_list.status_code, 200)
+        self.assertTrue(any(item["name"] == role.name for item in role_list.data))
+        created = self.client.post(
+            "/api/v1/staff/accounts/",
+            {
+                "username": "new-operator",
+                "email": "operator@example.com",
+                "roles": [role.name],
+            },
+            format="json",
+        )
+
+        self.assertEqual(created.status_code, 201)
+        user_id = created.data["staff"]["id"]
+        self.assertEqual(created.data["staff"]["roles"], [role.name])
+        self.assertTrue(
+            SystemSettingsAuditLog.objects.filter(
+                category="users",
+                target_id=str(user_id),
+                source="account_create",
+            ).exists()
+        )
+
+        updated = self.client.patch(
+            f"/api/v1/staff/accounts/{user_id}/",
+            {"roles": []},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data["roles"], [])
+        role_change = SystemSettingsAuditLog.objects.filter(
+            target_id=str(user_id),
+            source="account_update",
+        ).get()
+        self.assertEqual(role_change.changes["roles"]["old"], [role.name])
+        self.assertEqual(role_change.changes["roles"]["new"], [])
+
+    def test_accounting_settings_reuse_existing_api_and_write_central_audit(self):
+        manager, _ = Group.objects.get_or_create(name="Purchasing Manager")
+        self.admin.groups.add(manager)
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            "/api/v1/staff/purchasing/settings/",
+            {"approval_threshold_ugx": "125000"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        audit = SystemSettingsAuditLog.objects.get(category="accounting")
+        self.assertEqual(audit.source, "purchasing_settings")
+        self.assertEqual(audit.changes["approval_threshold_ugx"]["new"], "125000.00")
+
+    def test_finance_overview_defaults_to_configured_financial_year(self):
+        today = timezone.localdate()
+        start_month = 7
+        start_year = today.year if today.month >= start_month else today.year - 1
+        ResortConfiguration.objects.create(financial_year_start_month=start_month)
+        Group.objects.get_or_create(name="Purchasing Manager")
+        self.admin.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.get("/api/v1/staff/purchasing/finance/overview/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["period"]["start"],
+            date(start_year, start_month, 1).isoformat(),
+        )
+        self.assertEqual(response.data["period"]["end"], today.isoformat())
+
+    @patch("core.email_notifications._send_with_resend_api", return_value=True)
+    def test_business_identity_is_used_for_outbound_emails(self, send_email):
+        ResortConfiguration.objects.create(
+            business_name="Green Valley Lodge",
+            business_phone="+256 700 000 111",
+            business_logo_url="https://res.cloudinary.com/example/image/upload/logo.png",
+        )
+
+        with override_settings(RESEND_API_KEY="configured", DEFAULT_FROM_EMAIL="noreply@example.com"):
+            result = _send_email(
+                "Your Kalitusi order",
+                "Thank you for choosing Kalitusi Nature Resort. Call +256 772 957 573.",
+                ["guest@example.com"],
+                "test_identity",
+                '<img src="https://kalitusi-nature-resort.odoo.com/web/image/website/1/logo/Kalitusi%20Nature%20Resort?unique=7d8d223">'
+                "<strong>Kalitusi Nature Resort</strong>",
+            )
+
+        self.assertTrue(result)
+        sent_subject, sent_message, _, _, sent_html, _ = send_email.call_args.args
+        self.assertEqual(sent_subject, "Your Green Valley Lodge order")
+        self.assertIn("Green Valley Lodge", sent_message)
+        self.assertIn("+256 700 000 111", sent_message)
+        self.assertIn("https://res.cloudinary.com/example/image/upload/logo.png", sent_html)
+        self.assertNotIn("Kalitusi Nature Resort", sent_html)
+
+    def test_users_and_roles_apis_are_superuser_only(self):
+        self.client.force_authenticate(self.staff)
+        self.assertEqual(self.client.get("/api/v1/staff/accounts/").status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/staff/account-roles/").status_code, 403)

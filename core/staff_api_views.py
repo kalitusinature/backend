@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, password_validation
+from django.contrib.auth.models import Group
+from django.core.cache import cache
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -34,10 +36,12 @@ from .models import (
     Order,
     OrderItem,
     Product,
+    ResortConfiguration,
     SalesDocument,
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
+    SystemSettingsAuditLog,
 )
 from .reservation_notifications import (
     notify_new_reservation,
@@ -53,6 +57,8 @@ from .push_notifications import notify_new_reservation as notify_staff_new_reser
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 from .staff_api_serializers import (
     _delete_cloudinary_image,
+    _new_image_public_id,
+    _upload_cloudinary_image,
     StaffAccountPasswordSerializer,
     StaffAccountSerializer,
     StaffCategorySerializer,
@@ -66,6 +72,7 @@ from .staff_api_serializers import (
     StaffPushSubscriptionDeleteSerializer,
     StaffPushSubscriptionSerializer,
     StaffProductSerializer,
+    ResortConfigurationSerializer,
     StaffPasswordResetConfirmSerializer,
     StaffPasswordResetRequestSerializer,
     StaffReservationCreateSerializer,
@@ -76,6 +83,7 @@ from .staff_api_serializers import (
     StaffStatusSerializer,
     StaffUserSerializer,
 )
+from .settings_audit import record_settings_change
 
 
 User = get_user_model()
@@ -359,20 +367,40 @@ class StaffAccountListCreate(StaffApiMixin, APIView):
     def get(self, request):
         users = User._default_manager.filter(is_staff=True).select_related(
             "staff_profile"
-        )
+        ).prefetch_related("groups")
         return Response(StaffUserSerializer(users.order_by("username"), many=True).data)
 
     @transaction.atomic
     def post(self, request):
         serializer = StaffCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        validated_data = dict(serializer.validated_data)
+        role_names = validated_data.pop("roles", [])
         temporary_password = get_random_string(24)
         user = User._default_manager.create_user(
             password=temporary_password,
             is_staff=True,
-            **serializer.validated_data,
+            **validated_data,
         )
+        user.groups.set(Group.objects.filter(name__in=role_names))
         StaffProfile.objects.create(user=user, must_change_password=True)
+        record_settings_change(
+            request.user,
+            "users",
+            "user",
+            user.pk,
+            {
+                "created": {
+                    "old": None,
+                    "new": {
+                        "username": user.get_username(),
+                        "email": user.email,
+                        "roles": role_names,
+                    },
+                }
+            },
+            source="account_create",
+        )
         created_by = request.user.get_username()
         transaction.on_commit(
             lambda: notify_staff_account_created(user.get_username(), created_by),
@@ -400,10 +428,32 @@ class StaffAccountDetail(StaffApiMixin, APIView):
 
         serializer = StaffStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user.is_active = serializer.validated_data["is_active"]
-        user.save(update_fields=("is_active",))
+        changes = {}
+        if "is_active" in serializer.validated_data:
+            is_active = serializer.validated_data["is_active"]
+            if user.is_active != is_active:
+                changes["is_active"] = {
+                    "old": user.is_active,
+                    "new": is_active,
+                }
+                user.is_active = is_active
+                user.save(update_fields=("is_active",))
         if not user.is_active:
             Token.objects.filter(user=user).delete()
+        if "roles" in serializer.validated_data:
+            old_roles = list(user.groups.order_by("name").values_list("name", flat=True))
+            new_roles = serializer.validated_data["roles"]
+            if old_roles != sorted(new_roles):
+                user.groups.set(Group.objects.filter(name__in=new_roles))
+                changes["roles"] = {"old": old_roles, "new": sorted(new_roles)}
+        record_settings_change(
+            request.user,
+            "users",
+            "user",
+            user.pk,
+            changes,
+            source="account_update",
+        )
         StaffProfile.objects.get_or_create(user=user)
         return Response(StaffUserSerializer(user).data)
 
@@ -427,11 +477,178 @@ class StaffAccountPasswordReset(StaffApiMixin, APIView):
         profile.must_change_password = True
         profile.save(update_fields=("must_change_password", "updated_at"))
         Token.objects.filter(user=user).delete()
+        record_settings_change(
+            request.user,
+            "users",
+            "user",
+            user.pk,
+            {"password_reset": {"old": None, "new": True}},
+            source="password_reset",
+        )
         return Response(
             {
                 "staff": StaffUserSerializer(user).data,
                 "temporary_password": temporary_password,
             }
+        )
+
+
+class StaffAccountRoles(StaffApiMixin, APIView):
+    permission_classes = (StaffSuperuserPermission,)
+
+    def get(self, request):
+        roles = Group.objects.annotate(
+            user_count=Count("user", distinct=True),
+            permission_count=Count("permissions", distinct=True),
+        ).order_by("name")
+        return Response(
+            [
+                {
+                    "id": role.id,
+                    "name": role.name,
+                    "user_count": role.user_count,
+                    "permission_count": role.permission_count,
+                }
+                for role in roles
+            ]
+        )
+
+
+class SystemConfigurationView(StaffApiMixin, APIView):
+    def get_permissions(self):
+        permission = (
+            StaffApiPermission
+            if self.request.method in ("GET", "HEAD", "OPTIONS")
+            else StaffSuperuserPermission
+        )
+        return [permission()]
+
+    def get(self, request):
+        configuration = ResortConfiguration.current()
+        return Response(
+            {
+                "configuration": ResortConfigurationSerializer(configuration).data,
+                "capabilities": {
+                    "can_manage_business": request.user.is_superuser,
+                    "can_manage_users": request.user.is_superuser,
+                    "can_manage_accounting": request.user.is_superuser
+                    or request.user.groups.filter(
+                        name__in=("Purchasing Manager", "Purchasing Accountant")
+                    ).exists(),
+                },
+            }
+        )
+
+    @transaction.atomic
+    def patch(self, request):
+        configuration = ResortConfiguration.current()
+        serializer = ResortConfigurationSerializer(
+            configuration, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        image_file = values.pop("image_file", None)
+        remove_logo = values.pop("remove_logo", False)
+        old_logo_public_id = configuration.business_logo_public_id
+        old_logo_url = configuration.business_logo_url
+        old_values = {
+            field: getattr(configuration, field)
+            for field in values
+        }
+
+        if image_file:
+            image = _upload_cloudinary_image(
+                image_file, _new_image_public_id("business")
+            )
+            values["business_logo_url"] = image["secure_url"]
+            configuration.business_logo_public_id = image["public_id"]
+        elif remove_logo:
+            values["business_logo_url"] = ""
+            configuration.business_logo_public_id = ""
+
+        for field, value in values.items():
+            setattr(configuration, field, value)
+        configuration.updated_by = request.user
+        configuration.save()
+
+        changes = {
+            field: {
+                "old": old_value,
+                "new": getattr(configuration, field),
+            }
+            for field, old_value in old_values.items()
+            if old_value != getattr(configuration, field)
+        }
+        if configuration.business_logo_url != old_logo_url:
+            changes["business_logo_url"] = {
+                "old": old_logo_url,
+                "new": configuration.business_logo_url,
+            }
+        business_fields = {
+            "business_name",
+            "trading_name",
+            "business_logo_url",
+            "business_address",
+            "district",
+            "city",
+            "country",
+            "business_phone",
+            "business_email",
+            "website",
+            "registration_number",
+            "tax_identification_number",
+            "business_description",
+            "authorized_representative",
+        }
+        record_settings_change(
+            request.user,
+            "business"
+            if any(field in business_fields for field in changes)
+            else "general",
+            "configuration",
+            configuration.pk,
+            changes,
+        )
+        if old_logo_public_id and old_logo_public_id != configuration.business_logo_public_id:
+            transaction.on_commit(
+                lambda: _delete_cloudinary_image(old_logo_public_id)
+            )
+        cache.delete("system_settings.time_zone")
+        return Response(
+            {
+                "configuration": ResortConfigurationSerializer(configuration).data,
+                "capabilities": {
+                    "can_manage_business": True,
+                    "can_manage_users": True,
+                    "can_manage_accounting": True,
+                },
+            }
+        )
+
+
+class SystemSettingsAuditLogView(StaffApiMixin, APIView):
+    permission_classes = (StaffSuperuserPermission,)
+
+    def get(self, request):
+        logs = SystemSettingsAuditLog.objects.select_related("actor")
+        category = request.query_params.get("category")
+        if category:
+            logs = logs.filter(category=category)
+        entries = logs[:100]
+        return Response(
+            [
+                {
+                    "id": entry.id,
+                    "category": entry.category,
+                    "target_type": entry.target_type,
+                    "target_id": entry.target_id,
+                    "changes": entry.changes,
+                    "source": entry.source,
+                    "actor": entry.actor.get_username(),
+                    "created_at": entry.created_at,
+                }
+                for entry in entries
+            ]
         )
 
 

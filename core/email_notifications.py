@@ -22,6 +22,7 @@ from .models import (
     Order,
     Payment,
     PaymentReceipt,
+    ResortConfiguration,
     SupportTicket,
 )
 from .review_tokens import (
@@ -262,6 +263,32 @@ def _send_email(
 ) -> bool:
     if not recipients:
         return False
+    configuration = ResortConfiguration.objects.filter(pk=1).first()
+    if configuration:
+        business_name = configuration.business_name
+        brand_pattern = re.compile(
+            r"Kalitusi Nature Resort|Kalitusi Nature|Kalitusi"
+        )
+        subject = brand_pattern.sub(lambda _: business_name, subject)
+        message = brand_pattern.sub(lambda _: business_name, message)
+        if html_message:
+            if configuration.business_logo_url:
+                html_message = html_message.replace(
+                    KALITUSI_LOGO_URL,
+                    escape(configuration.business_logo_url, quote=True),
+                )
+            html_message = brand_pattern.sub(
+                lambda _: escape(business_name),
+                html_message,
+            )
+        if configuration.business_phone:
+            subject = subject.replace("+256 772 957 573", configuration.business_phone)
+            message = message.replace("+256 772 957 573", configuration.business_phone)
+            if html_message:
+                html_message = html_message.replace(
+                    "+256 772 957 573",
+                    escape(configuration.business_phone),
+                )
     if settings.RESEND_API_KEY:
         if not settings.DEFAULT_FROM_EMAIL:
             logger.warning(
