@@ -8,6 +8,21 @@ from .chat_api_views import (
     StaffChatMessages,
     StaffChatUnreadCount,
 )
+from .communication_views import (
+    StaffCommunicationCallAction,
+    StaffCommunicationCallToken,
+    StaffCommunicationCalls,
+    StaffCommunicationConversations,
+    StaffCommunicationDirectory,
+    StaffCommunicationLiveKitTest,
+    StaffCommunicationMessages,
+    StaffCommunicationPreferencesView,
+    StaffCommunicationPresenceView,
+    StaffCommunicationRead,
+    StaffCommunicationSettingsView,
+    StaffCommunicationSocketTicketView,
+    StaffCommunicationUnread,
+)
 from .api_views import (
     CategoryList,
     GuestCartCreate,
@@ -75,6 +90,71 @@ from .review_api_views import (
 
 urlpatterns = [
     path("staff/purchasing/", include("purchasing.api_urls")),
+    path(
+        "staff/communications/settings/",
+        StaffCommunicationSettingsView.as_view(),
+        name="staff_communication_settings",
+    ),
+    path(
+        "staff/communications/settings/test-livekit/",
+        StaffCommunicationLiveKitTest.as_view(),
+        name="staff_communication_test_livekit",
+    ),
+    path(
+        "staff/communications/socket-ticket/",
+        StaffCommunicationSocketTicketView.as_view(),
+        name="staff_communication_socket_ticket",
+    ),
+    path(
+        "staff/communications/directory/",
+        StaffCommunicationDirectory.as_view(),
+        name="staff_communication_directory",
+    ),
+    path(
+        "staff/communications/conversations/",
+        StaffCommunicationConversations.as_view(),
+        name="staff_communication_conversations",
+    ),
+    path(
+        "staff/communications/conversations/<uuid:conversation_id>/messages/",
+        StaffCommunicationMessages.as_view(),
+        name="staff_communication_messages",
+    ),
+    path(
+        "staff/communications/conversations/<uuid:conversation_id>/read/",
+        StaffCommunicationRead.as_view(),
+        name="staff_communication_read",
+    ),
+    path(
+        "staff/communications/unread/",
+        StaffCommunicationUnread.as_view(),
+        name="staff_communication_unread",
+    ),
+    path(
+        "staff/communications/presence/",
+        StaffCommunicationPresenceView.as_view(),
+        name="staff_communication_presence",
+    ),
+    path(
+        "staff/communications/preferences/",
+        StaffCommunicationPreferencesView.as_view(),
+        name="staff_communication_preferences",
+    ),
+    path(
+        "staff/communications/calls/",
+        StaffCommunicationCalls.as_view(),
+        name="staff_communication_calls",
+    ),
+    path(
+        "staff/communications/calls/<uuid:call_id>/action/",
+        StaffCommunicationCallAction.as_view(),
+        name="staff_communication_call_action",
+    ),
+    path(
+        "staff/communications/calls/<uuid:call_id>/token/",
+        StaffCommunicationCallToken.as_view(),
+        name="staff_communication_call_token",
+    ),
     path("auth/token/", StaffLogin.as_view(), name="staff_api_login"),
     path("auth/logout/", StaffLogout.as_view(), name="staff_api_logout"),
     path(

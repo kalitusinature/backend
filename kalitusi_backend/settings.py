@@ -17,10 +17,12 @@ CLOUDINARY_NAME = os.environ.get("CLOUDINARY_NAME", "").strip()
 CLOUDINARY_KEY = os.environ.get("CLOUDINARY_KEY", "").strip()
 CLOUDINARY_SECRET = os.environ.get("CLOUDINARY_SECRET", "").strip()
 ALLOWED_HOSTS = [
-    "api.kalitusi.com",
-    "backend-bte7.onrender.com",
-    "localhost",
-    "127.0.0.1",
+    host.strip()
+    for host in os.environ.get(
+        "ALLOWED_HOSTS",
+        "api.kalitusi.com,backend-bte7.onrender.com,localhost,127.0.0.1",
+    ).split(",")
+    if host.strip()
 ]
 
 INSTALLED_APPS = [
@@ -30,6 +32,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "channels",
     "rest_framework.authtoken",
     "corsheaders",
     "rest_framework",
@@ -126,6 +129,25 @@ if DEBUG:
     for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
         if origin not in CORS_ALLOWED_ORIGINS:
             CORS_ALLOWED_ORIGINS.append(origin)
+
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {"hosts": [REDIS_URL]},
+        }
+    }
+elif DEBUG:
+    CHANNEL_LAYERS = {
+        "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+    }
+else:
+    raise ImproperlyConfigured("REDIS_URL must be set when DEBUG is false.")
+
+LIVEKIT_URL = os.environ.get("LIVEKIT_URL", "").strip().rstrip("/")
+LIVEKIT_API_KEY = os.environ.get("LIVEKIT_API_KEY", "").strip()
+LIVEKIT_API_SECRET = os.environ.get("LIVEKIT_API_SECRET", "").strip()
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get(

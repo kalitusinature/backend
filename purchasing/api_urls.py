@@ -22,6 +22,7 @@ from .finance import (
 from .staff_management import (
     StaffDepartmentDetail,
     StaffDepartments,
+    StaffAccountLinkOptions,
     StaffEmployeeDetail,
     StaffEmployees,
     StaffManagementOverview,
@@ -104,6 +105,7 @@ urlpatterns = [
     path("staff-management/overview/", StaffManagementOverview.as_view(), name="staff_management_overview"),
     path("staff-management/employees/", StaffEmployees.as_view(), name="staff_management_employees"),
     path("staff-management/employees/<int:pk>/", StaffEmployeeDetail.as_view(), name="staff_management_employee_detail"),
+    path("staff-management/account-link-options/", StaffAccountLinkOptions.as_view(), name="staff_management_account_link_options"),
     path("staff-management/departments/", StaffDepartments.as_view(), name="staff_management_departments"),
     path("staff-management/departments/<int:pk>/", StaffDepartmentDetail.as_view(), name="staff_management_department_detail"),
     path("staff-management/positions/", StaffPositions.as_view(), name="staff_management_positions"),

@@ -770,6 +770,192 @@ class StaffProfile(models.Model):
         return f"Staff profile for {self.user.get_username()}"
 
 
+class StaffCommunicationSettings(models.Model):
+    messaging_enabled = models.BooleanField(default=True)
+    voice_enabled = models.BooleanField(default=False)
+    livekit_tested_at = models.DateTimeField(null=True, blank=True)
+    livekit_test_succeeded = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="communication_settings_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+
+class StaffCommunicationPreference(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="communication_preferences",
+    )
+    notify_messages = models.BooleanField(default=True)
+    notify_calls = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class StaffCommunicationPresence(models.Model):
+    class Status(models.TextChoices):
+        AVAILABLE = "available", "Available"
+        AWAY = "away", "Away"
+        BUSY = "busy", "Busy"
+        DO_NOT_DISTURB = "do_not_disturb", "Do not disturb"
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="communication_presence",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.AVAILABLE,
+    )
+    last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class StaffConversation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    pair_key = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+
+
+class StaffConversationParticipant(models.Model):
+    conversation = models.ForeignKey(
+        StaffConversation,
+        on_delete=models.CASCADE,
+        related_name="participants",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="staff_conversation_memberships",
+    )
+    last_read_at = models.DateTimeField(null=True, blank=True)
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("conversation", "user"),
+                name="staff_conversation_unique_participant",
+            ),
+        ]
+        indexes = [models.Index(fields=("user", "conversation"))]
+
+
+class StaffConversationMessage(models.Model):
+    conversation = models.ForeignKey(
+        StaffConversation,
+        on_delete=models.CASCADE,
+        related_name="messages",
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="staff_messages_sent",
+    )
+    content = models.TextField(max_length=4000)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=("conversation", "created_at")),
+        ]
+
+
+class StaffCommunicationCall(models.Model):
+    class Status(models.TextChoices):
+        RINGING = "ringing", "Ringing"
+        ACCEPTED = "accepted", "Accepted"
+        DECLINED = "declined", "Declined"
+        MISSED = "missed", "Missed"
+        CANCELLED = "cancelled", "Cancelled"
+        ENDED = "ended", "Ended"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    caller = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="staff_calls_started",
+    )
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="staff_calls_received",
+    )
+    conversation = models.ForeignKey(
+        StaffConversation,
+        on_delete=models.PROTECT,
+        related_name="calls",
+    )
+    room_name = models.CharField(max_length=80, unique=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.RINGING,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    end_reason = models.CharField(max_length=32, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=("caller", "status")),
+            models.Index(fields=("recipient", "status")),
+        ]
+
+
+class StaffCommunicationCallEvent(models.Model):
+    call = models.ForeignKey(
+        StaffCommunicationCall,
+        on_delete=models.CASCADE,
+        related_name="events",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="staff_call_events",
+    )
+    event = models.CharField(max_length=24)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+
+class StaffCommunicationSocketTicket(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="communication_socket_tickets",
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class ResortConfiguration(models.Model):
     class DateFormat(models.TextChoices):
         DAY_MONTH_YEAR = "DMY", "DD/MM/YYYY"

@@ -5,12 +5,17 @@ databases:
     plan: basic-256mb
 
 services:
+  - type: keyvalue
+    name: kalitusi-communications-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+
   - type: web
     name: kalitusi-backend
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
-    startCommand: python manage.py migrate --noinput && python manage.py bootstrap_admin && gunicorn kalitusi_backend.wsgi:application
+    startCommand: python manage.py migrate --noinput && python manage.py bootstrap_admin && daphne -b 0.0.0.0 -p $PORT kalitusi_backend.asgi:application
     healthCheckPath: /health/
     envVars:
       - key: PYTHON_VERSION
@@ -25,6 +30,17 @@ services:
         fromDatabase:
           name: kalitusi-db
           property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: kalitusi-communications-redis
+          property: connectionString
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
       - key: CLOUDINARY_NAME
         sync: false
       - key: CLOUDINARY_KEY

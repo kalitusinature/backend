@@ -1524,6 +1524,81 @@ class StaffManagementFoundationApiTests(TestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertFalse(FinanceEmployee.objects.filter(employee_number="KAL-EMP-002").exists())
 
+    def test_login_accounts_can_only_be_linked_by_superusers_and_cannot_be_reused(self):
+        employees_url = "/api/v1/staff/purchasing/staff-management/employees/"
+        account = get_user_model().objects.create_user(
+            username="staff-login",
+            password="staff-password",
+            is_staff=True,
+        )
+        employee_data = {
+            "first_name": "Amina",
+            "last_name": "Namara",
+            "employee_number": "KAL-EMP-LINK-001",
+        }
+
+        forbidden = self.client.post(
+            employees_url,
+            {**employee_data, "user_id": account.pk},
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+        admin = get_user_model().objects.create_superuser(
+            username="staff-link-admin",
+            email="admin@example.com",
+            password="admin-password",
+        )
+        admin_client = APIClient()
+        admin_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=admin).key}"
+        )
+        created = admin_client.post(
+            employees_url,
+            {**employee_data, "user_id": account.pk},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["user_id"], account.pk)
+        self.assertEqual(created.data["linked_account"], "staff-login")
+
+        unlink_forbidden = self.client.patch(
+            f"{employees_url}{created.data['id']}/",
+            {"user_id": None},
+            format="json",
+        )
+        self.assertEqual(unlink_forbidden.status_code, 403)
+
+        duplicate = admin_client.post(
+            employees_url,
+            {
+                **employee_data,
+                "employee_number": "KAL-EMP-LINK-002",
+                "user_id": account.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+        admin_options = admin_client.get(
+            "/api/v1/staff/purchasing/staff-management/account-link-options/"
+        )
+        self.assertTrue(admin_options.data["can_link_accounts"])
+        linked_account = next(
+            row for row in admin_options.data["accounts"] if row["id"] == account.pk
+        )
+        self.assertEqual(
+            linked_account["linked_employee"]["employee_id"],
+            created.data["id"],
+        )
+        manager_options = self.client.get(
+            "/api/v1/staff/purchasing/staff-management/account-link-options/"
+        )
+        self.assertEqual(
+            manager_options.data,
+            {"can_link_accounts": False, "accounts": []},
+        )
+
 
 class StaffOrganizationManagementApiTests(TestCase):
     def setUp(self):

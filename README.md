@@ -44,10 +44,12 @@ Django migrations creates tables but does not copy catalog or order data.
 2. Set `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_EMAIL`, and `DJANGO_SUPERUSER_PASSWORD` in the Render service environment. Use a unique, strong password. The startup command creates this initial admin only when the username does not already exist.
 3. Set `CLOUDINARY_NAME`, `CLOUDINARY_KEY`, and `CLOUDINARY_SECRET` in the
    Render service environment using values from your Cloudinary API settings.
-4. Deploy. Render provisions PostgreSQL, runs migrations, collects static files, bootstraps the initial admin, and starts Gunicorn.
-5. Open `/staff/` on the deployed service and add menu categories, products, and lodge/cottage inventory.
-6. Add the final Render service origin to `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` if it differs from the value in `render.yaml`.
-7. Configure the Odoo frontend to use the deployed service base URL as `window.CJ_API_BASE_URL`. Do not put database credentials or Django secrets in Odoo.
+4. Deploy. Render provisions PostgreSQL and Redis, runs migrations, collects static files, bootstraps the initial admin, and starts Daphne for HTTP and WebSocket traffic.
+5. Link active employee records to existing staff login accounts in Staff Management. Linked employees can use private messages and realtime presence.
+6. To enable voice calls, configure `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` as private Render environment variables. In Settings → Messages & Calls, test the connection before enabling voice. Never expose the API key or secret in the portal.
+7. Open `/staff/` on the deployed service and add menu categories, products, and lodge/cottage inventory.
+8. Add the final Render service origin to `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` if it differs from the value in `render.yaml`.
+9. Configure the Odoo frontend to use the deployed service base URL as `window.CJ_API_BASE_URL`. Do not put database credentials or Django secrets in Odoo.
 
 Debug mode is always disabled on Render, even if its `DEBUG` environment variable is accidentally set to `true`.
 

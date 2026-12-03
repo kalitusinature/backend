@@ -1922,6 +1922,13 @@ class FinanceEmployee(models.Model):
     middle_name = models.CharField(max_length=80, blank=True)
     last_name = models.CharField(max_length=80, blank=True)
     employee_number = models.CharField(max_length=32, unique=True)
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="finance_employee",
+    )
     date_of_birth = models.DateField(null=True, blank=True)
     gender = models.CharField(max_length=32, blank=True)
     nationality = models.CharField(max_length=80, blank=True)

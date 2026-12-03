@@ -5,11 +5,12 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from rest_framework.authentication import TokenAuthentication
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -99,6 +100,12 @@ def _employee_payload(employee, include_sensitive=False):
         "middle_name": employee.middle_name,
         "last_name": employee.last_name,
         "employee_number": employee.employee_number,
+        "user_id": employee.user_id,
+        "linked_account": (
+            employee.user.get_full_name() or employee.user.username
+            if employee.user_id
+            else ""
+        ),
         "phone": employee.phone,
         "email": employee.email,
         "department_id": employee.department_id,
@@ -139,7 +146,7 @@ def _employee_payload(employee, include_sensitive=False):
     return payload
 
 
-def _employee_values(data, current=None):
+def _employee_values(data, current=None, allow_user_link=False):
     first_name = _text(data, "first_name", current.first_name if current else "", 80)
     middle_name = _text(data, "middle_name", current.middle_name if current else "", 80)
     last_name = _text(data, "last_name", current.last_name if current else "", 80)
@@ -296,6 +303,31 @@ def _employee_values(data, current=None):
     if values["contract_start_date"] and values["contract_end_date"]:
         if values["contract_end_date"] < values["contract_start_date"]:
             raise ValidationError({"contract_end_date": "Contract end date cannot be before its start date."})
+    if not allow_user_link and "user_id" in data:
+        requested_user_id = str(data.get("user_id") or "")
+        existing_user_id = str(current.user_id or "") if current else ""
+        if requested_user_id != existing_user_id:
+            raise PermissionDenied("Only administrators can link login accounts to employee records.")
+    linked_user_id = data.get("user_id", current.user_id if current else None)
+    if linked_user_id in (None, ""):
+        linked_user = None
+    elif current and str(current.user_id) == str(linked_user_id):
+        linked_user = current.user
+    else:
+        if not allow_user_link:
+            raise PermissionDenied("Only administrators can link login accounts to employee records.")
+        try:
+            linked_user_id = int(linked_user_id)
+        except (TypeError, ValueError):
+            raise ValidationError({"user_id": "Choose a valid login account."})
+        linked_user = get_user_model()._default_manager.filter(
+            pk=linked_user_id,
+            is_staff=True,
+            is_active=True,
+        ).first()
+        if not linked_user:
+            raise ValidationError({"user_id": "Choose an active staff login account."})
+    values["user"] = linked_user
     return values
 
 
@@ -550,6 +582,7 @@ class StaffEmployees(StaffManagementAPIView):
             "department",
             "position",
             "reporting_manager",
+            "user",
         )
         query = request.query_params.get("q", "").strip()
         if query:
@@ -569,7 +602,7 @@ class StaffEmployees(StaffManagementAPIView):
 
     @transaction.atomic
     def post(self, request):
-        values = _employee_values(request.data)
+        values = _employee_values(request.data, allow_user_link=request.user.is_superuser)
         if FinanceEmployee.objects.filter(employee_number=values["employee_number"]).exists():
             raise ValidationError({"employee_number": "This employee number is already in use."})
         try:
@@ -585,7 +618,7 @@ class StaffEmployees(StaffManagementAPIView):
 class StaffEmployeeDetail(StaffManagementAPIView):
     def get(self, request, pk):
         employee = get_object_or_404(
-            FinanceEmployee.objects.select_related("department", "position", "reporting_manager")
+            FinanceEmployee.objects.select_related("department", "position", "reporting_manager", "user")
             .prefetch_related(
                 "assignment_history__actor",
                 "assignment_history__previous_department",
@@ -608,12 +641,17 @@ class StaffEmployeeDetail(StaffManagementAPIView):
             FinanceEmployee.objects.select_for_update().select_related(
                 "department",
                 "position",
+                "user",
             ),
             pk=pk,
         )
         previous_department = employee.department
         previous_position = employee.position
-        values = _employee_values(request.data, employee)
+        values = _employee_values(
+            request.data,
+            employee,
+            allow_user_link=request.user.is_superuser,
+        )
         if FinanceEmployee.objects.filter(
             employee_number=values["employee_number"],
         ).exclude(pk=employee.pk).exists():
@@ -644,6 +682,37 @@ class StaffEmployeeDetail(StaffManagementAPIView):
         if changed_fields:
             _save_employee_audit(request.user, "updated", employee, changed_fields)
         return Response(_employee_payload(employee))
+
+
+class StaffAccountLinkOptions(StaffManagementAPIView):
+    def get(self, request):
+        if not request.user.is_superuser:
+            return Response({"can_link_accounts": False, "accounts": []})
+        users = get_user_model()._default_manager.filter(
+            is_staff=True,
+            is_active=True,
+        ).order_by("username")
+        linked_employees = {
+            row["user_id"]: {"employee_id": row["id"], "employee_name": row["name"]}
+            for row in FinanceEmployee.objects.filter(user__isnull=False).values(
+                "user_id", "id", "name"
+            )
+        }
+        return Response(
+            {
+                "can_link_accounts": True,
+                "accounts": [
+                    {
+                        "id": user.pk,
+                        "username": user.username,
+                        "name": user.get_full_name() or user.username,
+                        "email": user.email,
+                        "linked_employee": linked_employees.get(user.pk),
+                    }
+                    for user in users
+                ],
+            }
+        )
 
 
 class StaffDepartments(StaffManagementAPIView):
