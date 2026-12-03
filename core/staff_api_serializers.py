@@ -29,7 +29,7 @@ from .models import (
 )
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 
-MAX_IMAGE_BYTES = 1_572_864
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -81,7 +81,7 @@ class ImageFileField(serializers.FileField):
         image = super().to_internal_value(data)
         if image.size > MAX_IMAGE_BYTES:
             raise serializers.ValidationError(
-                "Images must be 1.5 MB or smaller after optimization."
+                "Images must be 10 MB or smaller."
             )
         if image.content_type not in IMAGE_CONTENT_TYPES:
             raise serializers.ValidationError("Upload a PNG, JPEG, or WebP image.")

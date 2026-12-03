@@ -12,12 +12,14 @@ from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
+from .staff_api_serializers import ImageFileField
 from .models import (
     Category,
     ChatConversation,
@@ -52,6 +54,29 @@ from .email_notifications import (
 from .payment_receipts import create_payment_receipt
 from .push_notifications import notify_new_order
 from .review_tokens import lodge_review_token, product_review_token
+
+
+class ImageFileFieldLimitTests(SimpleTestCase):
+    def test_accepts_images_up_to_10_mb(self):
+        image = SimpleUploadedFile(
+            "large-image.jpg",
+            b"x" * (10 * 1024 * 1024),
+            content_type="image/jpeg",
+        )
+
+        validated_image = ImageFileField().run_validation(image)
+
+        self.assertEqual(validated_image.size, 10 * 1024 * 1024)
+
+    def test_rejects_images_over_10_mb(self):
+        image = SimpleUploadedFile(
+            "oversized-image.jpg",
+            b"x" * (10 * 1024 * 1024 + 1),
+            content_type="image/jpeg",
+        )
+
+        with self.assertRaises(ValidationError):
+            ImageFileField().run_validation(image)
 
 
 @override_settings(
@@ -2718,7 +2743,7 @@ class StaffApiTests(TestCase):
                 "price_ugx": 8000,
                 "image_file": SimpleUploadedFile(
                     "large.webp",
-                    b"x" * (1_572_864 + 1),
+                    b"x" * (10 * 1024 * 1024 + 1),
                     content_type="image/webp",
                 ),
                 "is_available": True,
