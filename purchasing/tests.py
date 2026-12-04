@@ -1445,6 +1445,26 @@ class StaffExpenseRequestsApiTests(TestCase):
         self.assertFalse(worker_workspace.data["can_review"])
         self.assertEqual(len(worker_workspace.data["requests"]), 1)
 
+        other_worker = get_user_model().objects.create_user(
+            username="another-expense-worker",
+            password="another-expense-worker-password",
+            is_staff=True,
+        )
+        other_worker_client = APIClient()
+        other_worker_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=other_worker).key}"
+            )
+        )
+        other_worker_workspace = other_worker_client.get(self.url)
+        self.assertEqual(
+            other_worker_workspace.status_code,
+            200,
+            other_worker_workspace.data,
+        )
+        self.assertFalse(other_worker_workspace.data["can_review"])
+        self.assertEqual(other_worker_workspace.data["requests"], [])
+
         manager_workspace = self.manager_client.get(self.url)
         self.assertEqual(manager_workspace.status_code, 200, manager_workspace.data)
         self.assertTrue(manager_workspace.data["can_review"])
