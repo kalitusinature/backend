@@ -1536,6 +1536,12 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             ).order_by("id").last().previous_values["worked_hours"],
             "7.00",
         )
+        saved_attendance = self.client.get(
+            "/api/v1/staff/purchasing/finance/payroll/attendance/",
+            {"date": "2026-04-02"},
+        )
+        self.assertEqual(saved_attendance.status_code, 200, saved_attendance.data)
+        self.assertEqual(saved_attendance.data["records"][0]["worked_hours"], "6.00")
 
         pdf = self.client.get(
             f"/api/v1/staff/purchasing/finance/payroll/{approved.data['id']}/payslips/{employee.pk}.pdf"

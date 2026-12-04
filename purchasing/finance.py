@@ -1280,10 +1280,6 @@ class FinancePayrollAttendance(FinanceAPIView):
         updated_records = []
         for entry in entries:
             employee = employees[integer_value(entry.get("employee_id"), "employee_id")]
-            if not employee.scheduled_weekdays:
-                raise ValidationError({
-                    "entries": f"Set scheduled weekdays for {employee.name} first."
-                })
             status = str(entry.get("status", "")).strip()
             if status not in PayrollAttendance.Status.values:
                 raise ValidationError({"status": "Choose present or absent."})
