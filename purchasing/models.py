@@ -1696,6 +1696,64 @@ class ManualFinanceTransaction(models.Model):
         super().save(*args, **kwargs)
 
 
+class StaffExpenseRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    category = models.ForeignKey(
+        FinanceExpenseCategory,
+        on_delete=models.PROTECT,
+        related_name="staff_expense_requests",
+    )
+    expense_date = models.DateField(default=timezone.localdate)
+    description = models.CharField(max_length=240)
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    receipt_url = models.URLField(max_length=1000, blank=True)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="staff_expense_requests",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_staff_expense_requests",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True)
+    finance_transaction = models.OneToOneField(
+        ManualFinanceTransaction,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="staff_expense_request",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("EXP")
+        super().save(*args, **kwargs)
+
+
 class FixedBusinessAsset(models.Model):
     class DepreciationMethod(models.TextChoices):
         STRAIGHT_LINE = "straight_line", "Straight line"

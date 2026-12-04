@@ -19,6 +19,7 @@ from .finance import (
     FinancePeriods,
     FinanceReports,
 )
+from .expenses import StaffExpenseRequestDecision, StaffExpenseRequests
 from .staff_management import (
     StaffDepartmentDetail,
     StaffDepartments,
@@ -89,6 +90,12 @@ from .views import (
 
 urlpatterns = [
     path("finance/overview/", FinanceOverview.as_view(), name="finance_overview"),
+    path("expenses/", StaffExpenseRequests.as_view(), name="staff_expenses"),
+    path(
+        "expenses/<int:pk>/decision/",
+        StaffExpenseRequestDecision.as_view(),
+        name="staff_expense_decision",
+    ),
     path("finance/accounts/", FinanceAccountView.as_view(), name="finance_accounts"),
     path("finance/accounts/<int:pk>/", FinanceAccountDetail.as_view(), name="finance_account_detail"),
     path("finance/departments-categories/", FinanceDepartmentsAndCategories.as_view(), name="finance_departments_categories"),

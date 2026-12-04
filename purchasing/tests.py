@@ -19,6 +19,7 @@ from .models import (
     FinanceAccount,
     FinanceDepartment,
     FinanceEmployee,
+    FinanceExpenseCategory,
     FinanceJobPosition,
     GoodsReceipt,
     InventoryCustomerReturn,
@@ -28,6 +29,7 @@ from .models import (
     InventoryStockMovement,
     InventoryStockTransfer,
     JournalEntry,
+    ManualFinanceTransaction,
     PaymentAllocation,
     PurchaseOrder,
     PurchasingItem,
@@ -37,6 +39,7 @@ from .models import (
     RecipeIngredient,
     RecipeVersion,
     StockAdjustmentRecord,
+    StaffExpenseRequest,
     StaffEmployeeAssignmentHistory,
     StaffManagementAuditLog,
     Supplier,
@@ -1389,6 +1392,200 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             Decimal(trial.data["total_debit"]),
             Decimal(trial.data["total_credit"]),
         )
+
+
+class StaffExpenseRequestsApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.worker = user_model.objects.create_user(
+            username="expense-worker",
+            password="expense-worker-password",
+            is_staff=True,
+        )
+        self.manager = user_model.objects.create_user(
+            username="expense-manager",
+            password="expense-manager-password",
+            is_staff=True,
+        )
+        self.manager.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.category = FinanceExpenseCategory.objects.create(
+            name="Staff travel",
+            code="STAFF-TRAVEL",
+            account=FinanceAccount.objects.get(code="5000"),
+        )
+        self.worker_client = APIClient()
+        self.worker_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.worker).key}"
+        )
+        self.manager_client = APIClient()
+        self.manager_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.manager).key}"
+        )
+        self.url = "/api/v1/staff/purchasing/expenses/"
+        self.request_data = {
+            "category_id": self.category.pk,
+            "expense_date": date.today().isoformat(),
+            "description": "Taxi to supplier meeting",
+            "amount_ugx": "25000.00",
+        }
+
+    def test_staff_can_submit_and_only_reviewer_can_see_the_review_queue(self):
+        submitted = self.worker_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+        self.assertEqual(submitted.data["status"], "pending")
+        self.assertTrue(submitted.data["is_mine"])
+
+        worker_workspace = self.worker_client.get(self.url)
+        self.assertEqual(worker_workspace.status_code, 200, worker_workspace.data)
+        self.assertFalse(worker_workspace.data["can_review"])
+        self.assertEqual(len(worker_workspace.data["requests"]), 1)
+
+        manager_workspace = self.manager_client.get(self.url)
+        self.assertEqual(manager_workspace.status_code, 200, manager_workspace.data)
+        self.assertTrue(manager_workspace.data["can_review"])
+        self.assertEqual(len(manager_workspace.data["requests"]), 1)
+        self.assertFalse(manager_workspace.data["requests"][0]["is_mine"])
+
+    def test_manager_approval_posts_expense_and_balanced_journal(self):
+        submitted = self.worker_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        decision = self.manager_client.post(
+            f"{self.url}{submitted.data['id']}/decision/",
+            {"decision": "approved", "notes": "Receipt checked"},
+            format="json",
+        )
+
+        self.assertEqual(decision.status_code, 200, decision.data)
+        self.assertEqual(decision.data["status"], "approved")
+        self.assertTrue(decision.data["journal_reference"])
+        self.assertEqual(
+            ManualFinanceTransaction.objects.filter(
+                reference=decision.data["finance_reference"],
+                status=ManualFinanceTransaction.Status.POSTED,
+            ).count(),
+            1,
+        )
+        entry = JournalEntry.objects.get(reference=decision.data["journal_reference"])
+        totals = entry.lines.aggregate(
+            debit=Sum("debit_ugx"),
+            credit=Sum("credit_ugx"),
+        )
+        self.assertEqual(totals["debit"], Decimal("25000.00"))
+        self.assertEqual(totals["credit"], Decimal("25000.00"))
+        finance_register = self.manager_client.get(
+            "/api/v1/staff/purchasing/finance/transactions/"
+        )
+        self.assertEqual(finance_register.status_code, 200, finance_register.data)
+        self.assertIn(
+            decision.data["finance_reference"],
+            [row["reference"] for row in finance_register.data],
+        )
+
+    def test_submitter_cannot_approve_own_expense(self):
+        submitted = self.manager_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        decision = self.manager_client.post(
+            f"{self.url}{submitted.data['id']}/decision/",
+            {"decision": "approved"},
+            format="json",
+        )
+
+        self.assertEqual(decision.status_code, 403, decision.data)
+        self.assertEqual(
+            StaffExpenseRequest.objects.get(pk=submitted.data["id"]).status,
+            StaffExpenseRequest.Status.PENDING,
+        )
+
+    def test_staff_without_approver_role_cannot_review_expenses(self):
+        submitted = self.worker_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        hr_user = get_user_model().objects.create_user(
+            username="expense-hr-user",
+            password="expense-hr-password",
+            is_staff=True,
+        )
+        hr_user.groups.add(Group.objects.get(name="HR Manager"))
+        hr_client = APIClient()
+        hr_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=hr_user).key}"
+        )
+        decision = hr_client.post(
+            f"{self.url}{submitted.data['id']}/decision/",
+            {"decision": "approved"},
+            format="json",
+        )
+
+        self.assertEqual(decision.status_code, 403, decision.data)
+
+    def test_rejection_does_not_create_finance_transaction(self):
+        submitted = self.worker_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        decision = self.manager_client.post(
+            f"{self.url}{submitted.data['id']}/decision/",
+            {"decision": "rejected", "notes": "Please provide a clearer receipt."},
+            format="json",
+        )
+
+        self.assertEqual(decision.status_code, 200, decision.data)
+        self.assertEqual(decision.data["status"], "rejected")
+        self.assertFalse(decision.data["journal_reference"])
+        self.assertFalse(decision.data["finance_reference"])
+        self.assertFalse(
+            ManualFinanceTransaction.objects.filter(
+                idempotency_key=f"staff-expense:{submitted.data['id']}"
+            ).exists()
+        )
+
+    def test_admin_can_review_another_staff_expense(self):
+        submitted = self.worker_client.post(
+            self.url,
+            self.request_data,
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        admin = get_user_model().objects.create_superuser(
+            username="expense-admin",
+            email="expense-admin@example.com",
+            password="expense-admin-password",
+        )
+        admin_client = APIClient()
+        admin_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=admin).key}"
+        )
+        decision = admin_client.post(
+            f"{self.url}{submitted.data['id']}/decision/",
+            {"decision": "approved"},
+            format="json",
+        )
+
+        self.assertEqual(decision.status_code, 200, decision.data)
+        self.assertEqual(decision.data["status"], "approved")
 
 
 class StaffManagementFoundationApiTests(TestCase):
