@@ -19,7 +19,7 @@ from django.db.models import (
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
-from django.utils.dateparse import parse_date
+from django.utils.dateparse import parse_date, parse_time
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from rest_framework.response import Response
@@ -43,6 +43,9 @@ from .models import (
     BusinessLiability,
     CashFinanceAccount,
     CashFinanceTransaction,
+    EmployeeAdvanceRepayment,
+    EmployeeRequestDisbursement,
+    EmployeeSelfServiceRequest,
     FixedAssetDepreciation,
     FixedBusinessAsset,
     FinanceDepartment,
@@ -184,17 +187,25 @@ def _payroll_calculations(start, end, employees, lock=False):
         overtime_pay = ZERO
         missed_day_deduction = ZERO
         short_hours_deduction = ZERO
+        leave_days = 0
         attendance_snapshot = []
 
         for attendance in attendance_rows:
             is_scheduled = attendance.work_date.weekday() in weekdays
-            hours = attendance.worked_hours
+            hours = (
+                STANDARD_HOURS_PER_DAY
+                if attendance.status == PayrollAttendance.Status.ON_LEAVE
+                else attendance.worked_hours
+            )
             if attendance.status == PayrollAttendance.Status.ABSENT:
                 missed_days += 1
                 if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY:
                     missed_day_deduction += daily_rate
             else:
-                days_worked += 1
+                if attendance.status == PayrollAttendance.Status.ON_LEAVE:
+                    leave_days += 1
+                else:
+                    days_worked += 1
                 regular_hours = min(hours, STANDARD_HOURS_PER_DAY)
                 if employee.pay_basis == FinanceEmployee.PayBasis.DAILY:
                     basic += daily_rate * regular_hours / STANDARD_HOURS_PER_DAY
@@ -217,13 +228,57 @@ def _payroll_calculations(start, end, employees, lock=False):
                 "date": attendance.work_date.isoformat(),
                 "status": attendance.status,
                 "worked_hours": str(attendance.worked_hours),
+                "check_in_time": (
+                    attendance.check_in_time.isoformat()
+                    if attendance.check_in_time else ""
+                ),
+                "check_out_time": (
+                    attendance.check_out_time.isoformat()
+                    if attendance.check_out_time else ""
+                ),
                 "note": attendance.note,
             })
+
+        advance_repayments = []
+        advances = EmployeeSelfServiceRequest.objects.filter(
+            employee=employee,
+            request_type=EmployeeSelfServiceRequest.RequestType.SALARY_ADVANCE,
+            status__in=(
+                EmployeeSelfServiceRequest.Status.APPROVED,
+                EmployeeSelfServiceRequest.Status.PARTIALLY_APPROVED,
+                EmployeeSelfServiceRequest.Status.PAID,
+            ),
+            repayment_per_period_ugx__gt=ZERO,
+            repayment_start_period__lte=start,
+            advance_account__isnull=False,
+        )
+        if lock:
+            advances = advances.select_for_update()
+        for advance in advances:
+            disbursed = advance.disbursements.aggregate(
+                total=Sum("amount_ugx")
+            )["total"] or ZERO
+            repaid = advance.repayments.aggregate(
+                total=Sum("amount_ugx")
+            )["total"] or ZERO
+            balance = max(disbursed - repaid, ZERO)
+            repayment = min(advance.repayment_per_period_ugx, balance)
+            if repayment > ZERO:
+                advance_repayments.append({
+                    "request_id": advance.pk,
+                    "reference": advance.reference,
+                    "amount_ugx": str(_money(repayment)),
+                    "account_id": advance.advance_account_id,
+                })
 
         deductions = _money(missed_day_deduction + short_hours_deduction)
         basic = _money(basic)
         overtime_pay = _money(overtime_pay)
-        net = basic + overtime_pay - deductions
+        advance_repayment = _money(sum(
+            (Decimal(row["amount_ugx"]) for row in advance_repayments),
+            ZERO,
+        ))
+        net = basic + overtime_pay - deductions - advance_repayment
         if net < ZERO:
             raise ValidationError({
                 "employees": f"Attendance deductions exceed pay for {employee.name}."
@@ -239,16 +294,19 @@ def _payroll_calculations(start, end, employees, lock=False):
             "scheduled_days": len(scheduled_dates),
             "days_worked": days_worked,
             "missed_days": missed_days,
+            "leave_days": leave_days,
             "short_hours": str(short_hours),
             "overtime_hours": str(overtime_hours),
             "overtime_ugx": str(overtime_pay),
             "missed_day_deduction_ugx": str(_money(missed_day_deduction)),
             "short_hours_deduction_ugx": str(_money(short_hours_deduction)),
             "deductions_ugx": str(deductions),
+            "advance_repayment_ugx": str(advance_repayment),
             "paye_ugx": str(ZERO),
             "nssf_ugx": str(ZERO),
             "net_salary_ugx": str(net),
             "attendance": attendance_snapshot,
+            "advance_repayments": advance_repayments,
         })
     return calculations
 
@@ -262,6 +320,8 @@ def _attendance_payload(row):
         "date": row.work_date.isoformat(),
         "status": row.status,
         "worked_hours": str(row.worked_hours),
+        "check_in_time": row.check_in_time.isoformat() if row.check_in_time else "",
+        "check_out_time": row.check_out_time.isoformat() if row.check_out_time else "",
         "note": row.note,
         "updated_at": row.updated_at.isoformat(),
     }
@@ -1282,14 +1342,33 @@ class FinancePayrollAttendance(FinanceAPIView):
             employee = employees[integer_value(entry.get("employee_id"), "employee_id")]
             status = str(entry.get("status", "")).strip()
             if status not in PayrollAttendance.Status.values:
-                raise ValidationError({"status": "Choose present or absent."})
+                raise ValidationError({"status": "Choose a supported attendance status."})
             hours = decimal_value(
                 entry.get("worked_hours", "0"),
                 "worked_hours",
                 maximum=Decimal("24.00"),
             )
-            if status == PayrollAttendance.Status.PRESENT and hours <= ZERO:
-                raise ValidationError({"worked_hours": "Present employees must have worked hours greater than zero."})
+            check_in_raw = str(entry.get("check_in_time", "") or "").strip()
+            check_out_raw = str(entry.get("check_out_time", "") or "").strip()
+            check_in = parse_time(check_in_raw) if check_in_raw else None
+            check_out = parse_time(check_out_raw) if check_out_raw else None
+            if (check_in_raw and not check_in) or (check_out_raw and not check_out):
+                raise ValidationError({"check_in_time": "Enter valid local check-in and check-out times."})
+            if bool(check_in) != bool(check_out):
+                raise ValidationError({"check_out_time": "Enter both check-in and check-out times, or leave both blank."})
+            if check_in and check_out and check_out <= check_in:
+                raise ValidationError({"check_out_time": "Check-out must be later than check-in."})
+            if status in (
+                PayrollAttendance.Status.PRESENT,
+                PayrollAttendance.Status.LATE,
+                PayrollAttendance.Status.HALF_DAY,
+            ) and hours <= ZERO:
+                raise ValidationError({"worked_hours": "Employees marked present must have worked hours greater than zero."})
+            if status == PayrollAttendance.Status.ON_LEAVE:
+                if work_date.weekday() not in employee.scheduled_weekdays:
+                    raise ValidationError({"status": "Only scheduled workdays can be marked on leave."})
+                if hours != STANDARD_HOURS_PER_DAY:
+                    raise ValidationError({"worked_hours": "Paid leave is recorded as a standard 8-hour day."})
             if status == PayrollAttendance.Status.ABSENT:
                 if hours != ZERO:
                     raise ValidationError({"worked_hours": "Absent employees must have zero worked hours."})
@@ -1304,26 +1383,45 @@ class FinancePayrollAttendance(FinanceAPIView):
                 work_date=work_date,
             ).first()
             previous_values = None
+            correction_reason = str(entry.get("reason", "") or "").strip()
+            if len(correction_reason) > 240:
+                raise ValidationError({"reason": "Correction reasons must be 240 characters or fewer."})
             if attendance:
                 previous_values = {
                     "status": attendance.status,
                     "worked_hours": str(attendance.worked_hours),
+                    "check_in_time": (
+                        attendance.check_in_time.isoformat()
+                        if attendance.check_in_time else ""
+                    ),
+                    "check_out_time": (
+                        attendance.check_out_time.isoformat()
+                        if attendance.check_out_time else ""
+                    ),
                     "note": attendance.note,
                 }
                 changed = (
                     attendance.status != status
                     or attendance.worked_hours != hours
+                    or attendance.check_in_time != check_in
+                    or attendance.check_out_time != check_out
                     or attendance.note != note
                 )
+                if changed and not correction_reason:
+                    raise ValidationError({"reason": f"Provide a reason for correcting {employee.name}'s saved attendance."})
                 if changed:
                     attendance.status = status
                     attendance.worked_hours = hours
+                    attendance.check_in_time = check_in
+                    attendance.check_out_time = check_out
                     attendance.note = note
                     attendance.updated_by = request.user
                     attendance.save(
                         update_fields=(
                             "status",
                             "worked_hours",
+                            "check_in_time",
+                            "check_out_time",
                             "note",
                             "updated_by",
                             "updated_at",
@@ -1335,6 +1433,8 @@ class FinancePayrollAttendance(FinanceAPIView):
                     work_date=work_date,
                     status=status,
                     worked_hours=hours,
+                    check_in_time=check_in,
+                    check_out_time=check_out,
                     note=note,
                     created_by=request.user,
                     updated_by=request.user,
@@ -1342,6 +1442,8 @@ class FinancePayrollAttendance(FinanceAPIView):
             if previous_values is None or (
                 previous_values["status"] != status
                 or previous_values["worked_hours"] != str(hours)
+                or previous_values["check_in_time"] != (check_in.isoformat() if check_in else "")
+                or previous_values["check_out_time"] != (check_out.isoformat() if check_out else "")
                 or previous_values["note"] != note
             ):
                 PayrollAttendanceAudit.objects.create(
@@ -1351,8 +1453,11 @@ class FinancePayrollAttendance(FinanceAPIView):
                     new_values={
                         "status": status,
                         "worked_hours": str(hours),
+                        "check_in_time": check_in.isoformat() if check_in else "",
+                        "check_out_time": check_out.isoformat() if check_out else "",
                         "note": note,
                     },
+                    reason=correction_reason,
                 )
             updated_records.append(attendance)
         return Response({
@@ -1430,6 +1535,7 @@ class FinancePayroll(FinanceAPIView):
                             "employee_id": line.employee_id,
                             "employee_name": line.employee.name,
                             "net_salary_ugx": str(line.net_salary_ugx),
+                            "advance_repayment_ugx": str(line.advance_repayment_ugx),
                             "calculation": line.calculation_snapshot,
                         }
                         for line in row.lines.select_related("employee").all()
@@ -1488,34 +1594,74 @@ class FinancePayroll(FinanceAPIView):
             basic = Decimal(calculation["basic_salary_ugx"])
             overtime = Decimal(calculation["overtime_ugx"])
             deductions = Decimal(calculation["deductions_ugx"])
+            advance_repayment = Decimal(calculation["advance_repayment_ugx"])
             paye = Decimal(calculation["paye_ugx"])
             nssf = Decimal(calculation["nssf_ugx"])
             net = Decimal(calculation["net_salary_ugx"])
             gross = basic + overtime - deductions
-            PayrollLine.objects.create(
+            payroll_line = PayrollLine.objects.create(
                 payroll=payroll,
                 employee=employee,
                 basic_salary_ugx=basic,
                 allowances_ugx=ZERO,
                 overtime_ugx=overtime,
                 deductions_ugx=deductions,
+                advance_repayment_ugx=advance_repayment,
                 paye_ugx=paye,
                 nssf_ugx=nssf,
                 net_salary_ugx=net,
                 calculation_snapshot=calculation,
             )
+            for repayment in calculation["advance_repayments"]:
+                advance = EmployeeSelfServiceRequest.objects.select_for_update().filter(
+                    pk=repayment["request_id"],
+                    employee=employee,
+                    request_type=EmployeeSelfServiceRequest.RequestType.SALARY_ADVANCE,
+                    advance_account__is_active=True,
+                ).first()
+                if not advance:
+                    raise ValidationError({"advance_repayment": "An approved employee advance changed after payroll preview."})
+                repayment_amount = Decimal(repayment["amount_ugx"])
+                EmployeeAdvanceRepayment.objects.create(
+                    request=advance,
+                    payroll_line=payroll_line,
+                    amount_ugx=repayment_amount,
+                )
+                if advance.advance_account.account_type != FinanceAccount.AccountType.ASSET:
+                    raise ValidationError({"advance_repayment": "The employee advance account must be an asset account."})
             gross_total += gross
             net_total += net
+        journal_lines = [
+            (salary_expense, gross_total, ZERO, "Employee payroll expense"),
+            (salary_liability, ZERO, gross_total, "Salary and statutory obligations payable"),
+        ]
+        repayment_totals = {}
+        for calculation in calculations:
+            for repayment in calculation["advance_repayments"]:
+                account_id = repayment["account_id"]
+                repayment_totals[account_id] = (
+                    repayment_totals.get(account_id, ZERO)
+                    + Decimal(repayment["amount_ugx"])
+                )
+        for account_id, amount in repayment_totals.items():
+            advance_account = FinanceAccount.objects.filter(
+                pk=account_id,
+                is_active=True,
+                account_type=FinanceAccount.AccountType.ASSET,
+            ).first()
+            if not advance_account:
+                raise ValidationError({"advance_repayment": "An employee advance asset account is no longer available."})
+            journal_lines.extend([
+                (salary_liability, amount, ZERO, "Salary advance repayment"),
+                (advance_account, ZERO, amount, "Employee advance recovered through payroll"),
+            ])
         entry = create_journal_entry(
             source_type="payroll",
             source_id=payroll.pk,
             entry_date=end,
             memo=f"Approved payroll: {payroll.name}",
             actor=request.user,
-            entries=[
-                (salary_expense, gross_total, ZERO, "Employee payroll expense"),
-                (salary_liability, ZERO, gross_total, "Salary and statutory obligations payable"),
-            ],
+            entries=journal_lines,
         )
         payroll.status = PayrollPeriod.Status.APPROVED
         payroll.approved_by = request.user

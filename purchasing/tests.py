@@ -16,6 +16,10 @@ from rest_framework.test import APIClient
 
 from core.models import Category, Order, OrderItem, Payment, Product, SalesDocument
 from .models import (
+    CashFinanceAccount,
+    EmployeeAdvanceRepayment,
+    EmployeeRequestDisbursement,
+    EmployeeSelfServiceRequest,
     FinanceAccount,
     FinanceDepartment,
     FinanceEmployee,
@@ -33,6 +37,7 @@ from .models import (
     PayrollAttendance,
     PayrollAttendanceAudit,
     PayrollLine,
+    PayrollPeriod,
     PaymentAllocation,
     PurchaseOrder,
     PurchasingItem,
@@ -50,7 +55,7 @@ from .models import (
     SupplierPayment,
 )
 from .serializers import invoice_outstanding
-from .services import post_inventory_movement
+from .services import create_journal_entry, post_inventory_movement
 
 
 class PurchasingApiTests(TestCase):
@@ -1454,6 +1459,7 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
                     "status": "present",
                     "worked_hours": "7",
                     "note": "Corrected before approval",
+                    "reason": "Confirmed against the time sheet.",
                 }],
             },
             format="json",
@@ -1523,6 +1529,7 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
                     "status": "present",
                     "worked_hours": "6",
                     "note": "Changed after approval",
+                    "reason": "Corrected against the signed time sheet.",
                 }],
             },
             format="json",
@@ -1615,6 +1622,343 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             format="json",
         )
         self.assertEqual(attendance_write.status_code, 403, attendance_write.data)
+
+
+class EmployeeSelfServiceApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.manager = user_model.objects.create_user(
+            username="self-service-manager",
+            password="manager-password",
+            is_staff=True,
+        )
+        self.manager.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.employee_user = user_model.objects.create_user(
+            username="self-service-employee",
+            password="employee-password",
+            is_staff=True,
+        )
+        self.other_user = user_model.objects.create_user(
+            username="other-self-service-employee",
+            password="other-password",
+            is_staff=True,
+        )
+        self.employee = FinanceEmployee.objects.create(
+            name="Self Service Employee",
+            employee_number="ESS-001",
+            user=self.employee_user,
+            basic_salary_ugx=Decimal("600000.00"),
+            pay_basis=FinanceEmployee.PayBasis.MONTHLY,
+            scheduled_weekdays=[0, 1, 2, 3, 4, 5, 6],
+        )
+        self.other_employee = FinanceEmployee.objects.create(
+            name="Other Employee",
+            employee_number="ESS-002",
+            user=self.other_user,
+        )
+        self.employee_client = APIClient()
+        self.employee_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=self.employee_user).key}"
+            )
+        )
+        self.other_client = APIClient()
+        self.other_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=self.other_user).key}"
+            )
+        )
+        self.manager_client = APIClient()
+        self.manager_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=self.manager).key}"
+            )
+        )
+        self.cash_account = CashFinanceAccount.objects.create(
+            name="Self service bank",
+            kind=CashFinanceAccount.AccountKind.BANK,
+            finance_account=FinanceAccount.objects.get(code="1000"),
+            opening_balance_ugx=Decimal("500000.00"),
+            opening_balance_date=date(2026, 4, 1),
+        )
+
+    def create_approved_payroll(self, amount=Decimal("600000.00")):
+        payroll = PayrollPeriod.objects.create(
+            name="April 2026",
+            start_date=date(2026, 4, 1),
+            end_date=date(2026, 4, 30),
+            created_by=self.manager,
+        )
+        expense = FinanceAccount.objects.get(code="5000")
+        liability = FinanceAccount.objects.filter(
+            account_type=FinanceAccount.AccountType.LIABILITY
+        ).first()
+        entry = create_journal_entry(
+            source_type=JournalEntry.SourceType.PAYROLL,
+            source_id=payroll.pk,
+            entry_date=payroll.end_date,
+            memo="Approved test payroll",
+            actor=self.manager,
+            entries=[
+                (expense, amount, Decimal("0"), "Payroll expense"),
+                (liability, Decimal("0"), amount, "Payroll payable"),
+            ],
+        )
+        payroll.journal_entry = entry
+        payroll.status = PayrollPeriod.Status.APPROVED
+        payroll.approved_by = self.manager
+        payroll.save(update_fields=("journal_entry", "status", "approved_by"))
+        PayrollLine.objects.create(
+            payroll=payroll,
+            employee=self.employee,
+            basic_salary_ugx=amount,
+            net_salary_ugx=amount,
+        )
+        return payroll
+
+    def test_self_service_is_employee_scoped_and_salary_requests_can_be_cancelled(self):
+        payroll = self.create_approved_payroll()
+        overview = self.employee_client.get(
+            "/api/v1/staff/purchasing/employee-self-service/"
+        )
+        self.assertEqual(overview.status_code, 200, overview.data)
+        self.assertEqual(overview.data["employee"]["id"], self.employee.pk)
+        self.assertEqual(overview.data["outstanding_salary_ugx"], "600000.00")
+
+        salary = self.employee_client.get(
+            "/api/v1/staff/purchasing/employee-self-service/salary/"
+        )
+        self.assertEqual(salary.status_code, 200, salary.data)
+        self.assertEqual(len(salary.data["payrolls"]), 1)
+        self.assertEqual(salary.data["payrolls"][0]["payroll_id"], payroll.pk)
+
+        too_large = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/requests/",
+            {
+                "request_type": "salary_payment",
+                "payroll_id": payroll.pk,
+                "amount_requested_ugx": "600001",
+                "reason": "Delayed salary",
+            },
+            format="json",
+        )
+        self.assertEqual(too_large.status_code, 400, too_large.data)
+
+        submitted = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/requests/",
+            {
+                "request_type": "salary_payment",
+                "payroll_id": payroll.pk,
+                "amount_requested_ugx": "100000",
+                "reason": "Delayed salary",
+            },
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+        request_id = submitted.data["id"]
+        self.assertTrue(submitted.data["submitted_at"])
+        self.assertEqual(
+            self.other_client.get(
+                f"/api/v1/staff/purchasing/employee-self-service/requests/{request_id}/"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.employee_client.get(
+                "/api/v1/staff/purchasing/staff-management/requests/"
+            ).status_code,
+            403,
+        )
+        staff_queue = self.manager_client.get(
+            "/api/v1/staff/purchasing/staff-management/requests/"
+        )
+        self.assertEqual(staff_queue.status_code, 200, staff_queue.data)
+        self.assertEqual(staff_queue.data["count"], 1)
+        manager_role, _ = Group.objects.get_or_create(name="Manager")
+        self.employee_user.groups.add(manager_role)
+        self_approval = self.employee_client.post(
+            f"/api/v1/staff/purchasing/staff-management/requests/{request_id}/decision/",
+            {"action": "approve", "comments": "Attempted self-approval."},
+            format="json",
+        )
+        self.assertEqual(self_approval.status_code, 403, self_approval.data)
+        duplicate = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/requests/",
+            {
+                "request_type": "salary_payment",
+                "payroll_id": payroll.pk,
+                "amount_requested_ugx": "100000",
+                "reason": "Still delayed",
+            },
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400, duplicate.data)
+
+        cancelled = self.employee_client.post(
+            f"/api/v1/staff/purchasing/employee-self-service/requests/{request_id}/cancel/",
+            format="json",
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.data)
+        self.assertEqual(cancelled.data["status"], EmployeeSelfServiceRequest.Status.CANCELLED)
+        attendance_write = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/attendance/",
+            {"status": "present"},
+            format="json",
+        )
+        self.assertEqual(attendance_write.status_code, 405)
+
+    def test_salary_disbursement_posts_journal_and_tracks_outstanding_balance(self):
+        payroll = self.create_approved_payroll()
+        submitted = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/requests/",
+            {
+                "request_type": "salary_payment",
+                "payroll_id": payroll.pk,
+                "amount_requested_ugx": "80000",
+                "reason": "Delayed salary",
+            },
+            format="json",
+        )
+        request_id = submitted.data["id"]
+        decision = self.manager_client.post(
+            f"/api/v1/staff/purchasing/staff-management/requests/{request_id}/decision/",
+            {
+                "action": "approve",
+                "approved_amount_ugx": "80000",
+                "comments": "Approved for payment.",
+            },
+            format="json",
+        )
+        self.assertEqual(decision.status_code, 200, decision.data)
+        disbursement = self.manager_client.post(
+            f"/api/v1/staff/purchasing/staff-management/requests/{request_id}/disburse/",
+            {
+                "amount_ugx": "80000",
+                "cash_account_id": self.cash_account.pk,
+                "payment_date": "2026-04-15",
+                "idempotency_key": "ess-salary-payment-001",
+            },
+            format="json",
+        )
+        self.assertEqual(disbursement.status_code, 201, disbursement.data)
+        request_row = EmployeeSelfServiceRequest.objects.get(pk=request_id)
+        self.assertEqual(request_row.status, EmployeeSelfServiceRequest.Status.PAID)
+        payment = EmployeeRequestDisbursement.objects.get(request=request_row)
+        entry = payment.cash_transaction.journal_entry
+        self.assertEqual(
+            entry.lines.aggregate(total=Sum("debit_ugx"))["total"],
+            Decimal("80000.00"),
+        )
+        self.assertEqual(
+            entry.lines.aggregate(total=Sum("credit_ugx"))["total"],
+            Decimal("80000.00"),
+        )
+        salary = self.employee_client.get(
+            "/api/v1/staff/purchasing/employee-self-service/salary/"
+        )
+        self.assertEqual(Decimal(salary.data["payrolls"][0]["paid_ugx"]), Decimal("80000"))
+        self.assertEqual(
+            Decimal(salary.data["payrolls"][0]["outstanding_ugx"]),
+            Decimal("520000"),
+        )
+        self.assertEqual(payroll.status, PayrollPeriod.Status.APPROVED)
+
+    def test_advance_deduction_only_starts_after_disbursement(self):
+        for day in range(1, 31):
+            PayrollAttendance.objects.create(
+                employee=self.employee,
+                work_date=date(2026, 4, day),
+                status=PayrollAttendance.Status.PRESENT,
+                worked_hours=Decimal("8.00"),
+                created_by=self.manager,
+                updated_by=self.manager,
+            )
+        advance_account, _ = FinanceAccount.objects.get_or_create(
+            code="1590",
+            defaults={
+                "name": "Employee Advances Receivable",
+                "account_type": FinanceAccount.AccountType.ASSET,
+            },
+        )
+        submitted = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/requests/",
+            {
+                "request_type": "salary_advance",
+                "amount_requested_ugx": "120000",
+                "reason": "medical_expenses",
+                "message": "Urgent medical expenses.",
+            },
+            format="json",
+        )
+        request_id = submitted.data["id"]
+        decision = self.manager_client.post(
+            f"/api/v1/staff/purchasing/staff-management/requests/{request_id}/decision/",
+            {
+                "action": "approve",
+                "approved_amount_ugx": "120000",
+                "repayment_per_period_ugx": "30000",
+                "repayment_start_period": "2026-04-01",
+                "advance_account_id": advance_account.pk,
+                "comments": "Repay over four periods.",
+            },
+            format="json",
+        )
+        self.assertEqual(decision.status_code, 200, decision.data)
+
+        preview_url = "/api/v1/staff/purchasing/finance/payroll/preview/"
+        preview_data = {
+            "start_date": "2026-04-01",
+            "end_date": "2026-04-30",
+            "employee_ids": [self.employee.pk],
+        }
+        before_disbursement = self.manager_client.post(
+            preview_url, preview_data, format="json"
+        )
+        self.assertEqual(before_disbursement.status_code, 200, before_disbursement.data)
+        self.assertEqual(
+            before_disbursement.data["lines"][0]["advance_repayment_ugx"],
+            "0.00",
+        )
+
+        paid = self.manager_client.post(
+            f"/api/v1/staff/purchasing/staff-management/requests/{request_id}/disburse/",
+            {
+                "amount_ugx": "120000",
+                "cash_account_id": self.cash_account.pk,
+                "payment_date": "2026-04-15",
+                "idempotency_key": "ess-advance-payment-001",
+            },
+            format="json",
+        )
+        self.assertEqual(paid.status_code, 201, paid.data)
+        preview = self.manager_client.post(
+            preview_url, preview_data, format="json"
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(
+            preview.data["lines"][0]["advance_repayment_ugx"],
+            "30000.00",
+        )
+        payroll = self.manager_client.post(
+            "/api/v1/staff/purchasing/finance/payroll/",
+            {
+                "name": "April payroll with advance",
+                **preview_data,
+                "employee_ids": [self.employee.pk],
+                "salary_expense_account_id": FinanceAccount.objects.get(code="5000").pk,
+                "salary_liability_account_id": FinanceAccount.objects.filter(
+                    account_type=FinanceAccount.AccountType.LIABILITY
+                ).first().pk,
+                "preview_hash": preview.data["preview_hash"],
+            },
+            format="json",
+        )
+        self.assertEqual(payroll.status_code, 201, payroll.data)
+        line = PayrollLine.objects.get(employee=self.employee)
+        self.assertEqual(line.advance_repayment_ugx, Decimal("30000.00"))
+        self.assertEqual(line.net_salary_ugx, Decimal("570000.00"))
+        repayment = EmployeeAdvanceRepayment.objects.get(payroll_line=line)
+        self.assertEqual(repayment.amount_ugx, Decimal("30000.00"))
 
 
 class StaffExpenseRequestsApiTests(TestCase):

@@ -1997,6 +1997,7 @@ class FinanceEmployee(models.Model):
     national_id = models.CharField(max_length=80, blank=True)
     phone = models.CharField(max_length=40, blank=True)
     email = models.EmailField(blank=True)
+    profile_photo_url = models.URLField(max_length=1000, blank=True)
     address = models.TextField(blank=True)
     emergency_contact_name = models.CharField(max_length=160, blank=True)
     emergency_contact_relationship = models.CharField(max_length=80, blank=True)
@@ -2201,6 +2202,7 @@ class PayrollLine(models.Model):
     allowances_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     overtime_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     deductions_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    advance_repayment_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     paye_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     nssf_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     net_salary_ugx = models.DecimalField(max_digits=14, decimal_places=2)
@@ -2219,6 +2221,9 @@ class PayrollAttendance(models.Model):
     class Status(models.TextChoices):
         PRESENT = "present", "Present"
         ABSENT = "absent", "Absent"
+        LATE = "late", "Late"
+        HALF_DAY = "half_day", "Half day"
+        ON_LEAVE = "on_leave", "On leave"
 
     employee = models.ForeignKey(
         FinanceEmployee,
@@ -2228,6 +2233,8 @@ class PayrollAttendance(models.Model):
     work_date = models.DateField()
     status = models.CharField(max_length=8, choices=Status.choices)
     worked_hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    check_in_time = models.TimeField(null=True, blank=True)
+    check_out_time = models.TimeField(null=True, blank=True)
     note = models.CharField(max_length=240, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -2265,10 +2272,190 @@ class PayrollAttendanceAudit(models.Model):
     )
     previous_values = models.JSONField(null=True, blank=True)
     new_values = models.JSONField()
+    reason = models.CharField(max_length=240, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+class EmployeeSelfServiceRequest(models.Model):
+    class RequestType(models.TextChoices):
+        SALARY_PAYMENT = "salary_payment", "Salary payment"
+        SALARY_ADVANCE = "salary_advance", "Salary advance"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        UNDER_REVIEW = "under_review", "Under Review"
+        APPROVED = "approved", "Approved"
+        PARTIALLY_APPROVED = "partially_approved", "Partially Approved"
+        REJECTED = "rejected", "Rejected"
+        PAID = "paid", "Paid"
+        CANCELLED = "cancelled", "Cancelled"
+
+    reference = models.CharField(max_length=32, unique=True, editable=False)
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="self_service_requests",
+    )
+    request_type = models.CharField(max_length=20, choices=RequestType.choices)
+    payroll = models.ForeignKey(
+        PayrollPeriod,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="employee_payment_requests",
+    )
+    amount_requested_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    reason = models.CharField(max_length=120)
+    message = models.TextField(blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    amount_approved_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    management_comments = models.TextField(blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_employee_self_service_requests",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    repayment_per_period_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    repayment_start_period = models.DateField(null=True, blank=True)
+    advance_account = models.ForeignKey(
+        FinanceAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="employee_advance_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("employee", "payroll"),
+                condition=Q(
+                    request_type="salary_payment",
+                    status__in=("pending", "under_review", "approved", "partially_approved"),
+                ),
+                name="uniq_active_employee_salary_request",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount_approved_ugx__gte=0),
+                name="employee_request_approved_nonnegative",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            self.reference = new_reference("ESS")
+        super().save(*args, **kwargs)
+
+
+class EmployeeSelfServiceRequestHistory(models.Model):
+    request = models.ForeignKey(
+        EmployeeSelfServiceRequest,
+        on_delete=models.PROTECT,
+        related_name="history",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="employee_self_service_request_history",
+    )
+    action = models.CharField(max_length=32)
+    previous_status = models.CharField(max_length=20, blank=True)
+    new_status = models.CharField(max_length=20, blank=True)
+    amount_ugx = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    comments = models.TextField(blank=True)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+
+
+class EmployeeRequestDisbursement(models.Model):
+    request = models.ForeignKey(
+        EmployeeSelfServiceRequest,
+        on_delete=models.PROTECT,
+        related_name="disbursements",
+    )
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    cash_account = models.ForeignKey(
+        CashFinanceAccount,
+        on_delete=models.PROTECT,
+        related_name="employee_request_disbursements",
+    )
+    cash_transaction = models.OneToOneField(
+        CashFinanceTransaction,
+        on_delete=models.PROTECT,
+        related_name="employee_request_disbursement",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="employee_request_disbursements",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["payment_date", "pk"]
+
+
+class EmployeeAdvanceRepayment(models.Model):
+    request = models.ForeignKey(
+        EmployeeSelfServiceRequest,
+        on_delete=models.PROTECT,
+        related_name="repayments",
+    )
+    payroll_line = models.ForeignKey(
+        PayrollLine,
+        on_delete=models.PROTECT,
+        related_name="advance_repayments",
+    )
+    amount_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("request", "payroll_line"),
+                name="uniq_advance_repayment_payroll",
+            )
+        ]
+        ordering = ["created_at", "pk"]
 
 
 class LivestockFinanceAsset(models.Model):

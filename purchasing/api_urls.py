@@ -23,6 +23,18 @@ from .finance import (
     FinanceReports,
 )
 from .expenses import StaffExpenseRequestDecision, StaffExpenseRequests
+from .employee_self_service import (
+    EmployeeSelfServiceAttendance,
+    EmployeeSelfServiceOverview,
+    EmployeeSelfServiceRequestDetail,
+    EmployeeSelfServiceRequests,
+    EmployeeSelfServiceSalary,
+    StaffEmployeeRequestDecision,
+    StaffEmployeeRequestDetail,
+    StaffEmployeeRequestDisbursement,
+    StaffEmployeeRequestReview,
+    StaffEmployeeRequests,
+)
 from .staff_management import (
     StaffDepartmentDetail,
     StaffDepartments,
@@ -92,6 +104,17 @@ from .views import (
 )
 
 urlpatterns = [
+    path("employee-self-service/", EmployeeSelfServiceOverview.as_view(), name="employee_self_service_overview"),
+    path("employee-self-service/attendance/", EmployeeSelfServiceAttendance.as_view(), name="employee_self_service_attendance"),
+    path("employee-self-service/salary/", EmployeeSelfServiceSalary.as_view(), name="employee_self_service_salary"),
+    path("employee-self-service/requests/", EmployeeSelfServiceRequests.as_view(), name="employee_self_service_requests"),
+    path("employee-self-service/requests/<int:pk>/", EmployeeSelfServiceRequestDetail.as_view(), name="employee_self_service_request_detail"),
+    path("employee-self-service/requests/<int:pk>/cancel/", EmployeeSelfServiceRequestDetail.as_view(), name="employee_self_service_request_cancel"),
+    path("staff-management/requests/", StaffEmployeeRequests.as_view(), name="staff_employee_requests"),
+    path("staff-management/requests/<int:pk>/", StaffEmployeeRequestDetail.as_view(), name="staff_employee_request_detail"),
+    path("staff-management/requests/<int:pk>/review/", StaffEmployeeRequestReview.as_view(), name="staff_employee_request_review"),
+    path("staff-management/requests/<int:pk>/decision/", StaffEmployeeRequestDecision.as_view(), name="staff_employee_request_decision"),
+    path("staff-management/requests/<int:pk>/disburse/", StaffEmployeeRequestDisbursement.as_view(), name="staff_employee_request_disbursement"),
     path("finance/overview/", FinanceOverview.as_view(), name="finance_overview"),
     path("expenses/", StaffExpenseRequests.as_view(), name="staff_expenses"),
     path(

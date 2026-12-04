@@ -9,10 +9,13 @@ from .models import LodgeReservation, Order, StaffPushSubscription
 logger = logging.getLogger(__name__)
 
 
-def _send_to_staff(title, body, tag, page):
+def notify_users(user_ids, title, body, tag, page):
+    user_ids = list(user_ids)
+    if not user_ids:
+        return
     subscriptions = StaffPushSubscription.objects.filter(
+        user_id__in=user_ids,
         user__is_active=True,
-        user__is_staff=True,
     )
     if not subscriptions.exists():
         return
@@ -68,6 +71,14 @@ def _send_to_staff(title, body, tag, page):
                     status_code,
                     exc_info=True,
                 )
+
+
+def _send_to_staff(title, body, tag, page):
+    user_ids = StaffPushSubscription.objects.filter(
+        user__is_active=True,
+        user__is_staff=True,
+    ).values_list("user_id", flat=True).distinct()
+    notify_users(user_ids, title, body, tag, page)
 
 
 def notify_new_order(order):

@@ -1,6 +1,6 @@
 from decimal import Decimal, InvalidOperation
 
-from django.core.validators import validate_email
+from django.core.validators import URLValidator, validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -108,6 +108,7 @@ def _employee_payload(employee, include_sensitive=False):
         ),
         "phone": employee.phone,
         "email": employee.email,
+        "profile_photo_url": employee.profile_photo_url,
         "department_id": employee.department_id,
         "department": employee.department.name if employee.department_id else "",
         "position_id": employee.position_id,
@@ -284,6 +285,18 @@ def _employee_values(data, current=None, allow_user_link=False):
         except DjangoValidationError:
             raise ValidationError({"email": "Enter a valid email address."})
 
+    profile_photo_url = _text(
+        data,
+        "profile_photo_url",
+        current.profile_photo_url if current else "",
+        1000,
+    )
+    if profile_photo_url:
+        try:
+            URLValidator(schemes=["https"])(profile_photo_url)
+        except DjangoValidationError:
+            raise ValidationError({"profile_photo_url": "Use a secure HTTPS image URL."})
+
     salary_value = data.get(
         "basic_salary_ugx",
         current.basic_salary_ugx if current else "0",
@@ -323,6 +336,7 @@ def _employee_values(data, current=None, allow_user_link=False):
         "national_id": _text(data, "national_id", current.national_id if current else "", 80),
         "phone": _text(data, "phone", current.phone if current else "", 40),
         "email": email,
+        "profile_photo_url": profile_photo_url,
         "address": _text(data, "address", current.address if current else ""),
         "emergency_contact_name": _text(data, "emergency_contact_name", current.emergency_contact_name if current else "", 160),
         "emergency_contact_relationship": _text(data, "emergency_contact_relationship", current.emergency_contact_relationship if current else "", 80),
