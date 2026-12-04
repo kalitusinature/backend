@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import StaffProfile
+from core.page_access import page_access_for_request, user_has_page_access
 from core.staff_api_serializers import (
     ImageFileField,
     _new_image_public_id,
@@ -68,6 +69,9 @@ class StaffExpensePermission(BasePermission):
             return False
         if StaffProfile.objects.filter(user=user, must_change_password=True).exists():
             return False
+        pages = page_access_for_request(request)
+        if pages is not None:
+            return user_has_page_access(user, pages)
         return True
 
 

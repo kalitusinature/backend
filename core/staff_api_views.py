@@ -41,7 +41,14 @@ from .models import (
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
+    StaffRolePageGrant,
     SystemSettingsAuditLog,
+)
+from .page_access import (
+    PAGE_ACCESS_IDS,
+    PAGE_ACCESS_OPTIONS,
+    effective_page_access,
+    page_access_for_request,
 )
 from .reservation_notifications import (
     notify_new_reservation,
@@ -97,8 +104,14 @@ class StaffApiPermission(IsAdminUser):
             user=request.user,
             must_change_password=True,
         ).exists()
-        return not needs_password_change or getattr(
+        password_check_satisfied = not needs_password_change or getattr(
             view, "allow_password_change", False
+        )
+        pages = page_access_for_request(request)
+        return password_check_satisfied and (
+            pages is None
+            or request.user.is_superuser
+            or bool(effective_page_access(request.user).intersection(pages))
         )
 
 
@@ -511,6 +524,95 @@ class StaffAccountRoles(StaffApiMixin, APIView):
                 }
                 for role in roles
             ]
+        )
+
+
+class StaffPageAccessView(StaffApiMixin, APIView):
+    allow_password_change = True
+
+    def get(self, request):
+        return Response(
+            {
+                "pages": sorted(effective_page_access(request.user)),
+                "roles": list(
+                    request.user.groups.order_by("name").values_list("name", flat=True)
+                ),
+                "is_superuser": request.user.is_superuser,
+            }
+        )
+
+
+class StaffRolePageAccess(StaffApiMixin, APIView):
+    permission_classes = (StaffSuperuserPermission,)
+
+    def get(self, request, pk=None):
+        roles = Group.objects.annotate(
+            user_count=Count("user", distinct=True),
+            permission_count=Count("permissions", distinct=True),
+        ).order_by("name")
+        grants = StaffRolePageGrant.objects.values_list("group_id", "page_id")
+        pages_by_group = {}
+        for group_id, page_id in grants:
+            pages_by_group.setdefault(group_id, []).append(page_id)
+        return Response(
+            {
+                "pages": PAGE_ACCESS_OPTIONS,
+                "roles": [
+                    {
+                        "id": role.pk,
+                        "name": role.name,
+                        "user_count": role.user_count,
+                        "permission_count": role.permission_count,
+                        "pages": sorted(pages_by_group.get(role.pk, [])),
+                    }
+                    for role in roles
+                ],
+            }
+        )
+
+    def put(self, request, pk):
+        role = get_object_or_404(Group, pk=pk)
+        page_ids = request.data.get("pages")
+        if not isinstance(page_ids, list) or any(
+            not isinstance(page_id, str) for page_id in page_ids
+        ):
+            raise ValidationError({"pages": "Provide a list of page identifiers."})
+        if len(page_ids) != len(set(page_ids)):
+            raise ValidationError({"pages": "Page identifiers must be unique."})
+        invalid_pages = sorted(set(page_ids) - PAGE_ACCESS_IDS)
+        if invalid_pages:
+            raise ValidationError({"pages": "One or more pages are not supported."})
+
+        pages = sorted(page_ids)
+        with transaction.atomic():
+            old_pages = sorted(
+                StaffRolePageGrant.objects.filter(group=role).values_list(
+                    "page_id", flat=True
+                )
+            )
+            StaffRolePageGrant.objects.filter(group=role).delete()
+            StaffRolePageGrant.objects.bulk_create(
+                [
+                    StaffRolePageGrant(group=role, page_id=page_id)
+                    for page_id in pages
+                ]
+            )
+            record_settings_change(
+                request.user,
+                "role_page_access",
+                "auth.Group",
+                role.pk,
+                {"pages": {"old": old_pages, "new": pages}},
+                source="role_page_access",
+            )
+        return Response(
+            {
+                "id": role.pk,
+                "name": role.name,
+                "user_count": role.user_set.count(),
+                "permission_count": role.permissions.count(),
+                "pages": pages,
+            }
         )
 
 

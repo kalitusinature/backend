@@ -16,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import StaffProfile
+from core.page_access import page_access_for_request, user_has_page_access
 from core.push_notifications import notify_users
 from .finance import PAYROLL_MANAGER_ROLES, period_for_date
 from .models import (
@@ -26,6 +27,7 @@ from .models import (
     EmployeeSelfServiceRequest,
     EmployeeSelfServiceRequestHistory,
     FinanceAccount,
+    FinanceDepartment,
     FinanceEmployee,
     JournalEntry,
     PayrollAttendance,
@@ -49,21 +51,27 @@ ACTIVE_REQUEST_STATUSES = (
 class EmployeeSelfServicePermission(BasePermission):
     def has_permission(self, request, view):
         user = request.user
-        return bool(
-            user
-            and user.is_authenticated
-            and user.is_staff
-            and not StaffProfile.objects.filter(
+        if (
+            not user
+            or not user.is_authenticated
+            or not user.is_staff
+            or StaffProfile.objects.filter(
                 user=user,
                 must_change_password=True,
             ).exists()
-        )
+        ):
+            return False
+        pages = page_access_for_request(request)
+        return pages is None or user_has_page_access(user, pages)
 
 
 class StaffRequestManagementPermission(EmployeeSelfServicePermission):
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
+        pages = page_access_for_request(request)
+        if pages is not None:
+            return user_has_page_access(request.user, pages)
         return request.user.is_superuser or request.user.groups.filter(
             name__in=MANAGEMENT_ROLES
         ).exists()
@@ -715,6 +723,11 @@ class StaffEmployeeRequests(APIView):
                 account_type=FinanceAccount.AccountType.ASSET,
             )
         ]
+        result["department_options"] = list(
+            FinanceDepartment.objects.filter(is_active=True)
+            .order_by("name")
+            .values("id", "name")
+        )
         return Response(result)
 
 

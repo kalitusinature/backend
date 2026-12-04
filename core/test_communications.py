@@ -1,6 +1,7 @@
 from asgiref.sync import async_to_sync, sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
@@ -24,6 +25,7 @@ def create_linked_staff(username, name=None):
         password="staff-password",
         is_staff=True,
     )
+    user.groups.add(Group.objects.get(name="Storekeeper"))
     FinanceEmployee.objects.create(
         user=user,
         name=name or username.title(),
@@ -106,6 +108,9 @@ class StaffCommunicationApiTests(TestCase):
             first_name="Taylor",
             last_name="Staff",
         )
+        storekeeper = Group.objects.get(name="Storekeeper")
+        unlinked.groups.add(storekeeper)
+        another_unlinked.groups.add(storekeeper)
         unlinked_client = authenticated_client(unlinked)
         response = unlinked_client.get(f"{COMMUNICATIONS_URL}directory/")
         self.assertEqual(response.status_code, 200, response.data)
@@ -289,6 +294,7 @@ class StaffCommunicationWebSocketTests(TransactionTestCase):
             password="staff-password",
             is_staff=True,
         )
+        user.groups.add(Group.objects.get(name="Storekeeper"))
         client = authenticated_client(user)
         ticket_response = client.post(f"{COMMUNICATIONS_URL}socket-ticket/", {}, format="json")
         self.assertEqual(ticket_response.status_code, 200, ticket_response.data)

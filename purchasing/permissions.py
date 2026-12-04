@@ -1,6 +1,7 @@
 from rest_framework.permissions import BasePermission
 
 from core.models import StaffProfile
+from core.page_access import page_access_for_request, user_has_page_access
 
 MANAGER = "Purchasing Manager"
 PROCUREMENT = "Procurement Officer"
@@ -22,6 +23,9 @@ class PurchasingRolePermission(BasePermission):
             user=user, must_change_password=True
         ).exists():
             return False
+        pages = page_access_for_request(request)
+        if pages is not None:
+            return user_has_page_access(user, pages)
         roles_by_method = getattr(view, "roles_by_method", {})
         allowed_roles = roles_by_method.get(
             request.method, getattr(view, "required_roles", READ_ROLES)

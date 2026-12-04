@@ -26,6 +26,7 @@ from .models import (
     StaffConversationParticipant,
     StaffProfile,
 )
+from .page_access import page_access_for_request, user_has_page_access
 
 User = get_user_model()
 
@@ -35,10 +36,14 @@ class StaffCommunicationPermission(BasePermission):
         user = request.user
         if not user or not user.is_authenticated or not user.is_active or not user.is_staff:
             return False
-        return not StaffProfile.objects.filter(
+        password_check_satisfied = not StaffProfile.objects.filter(
             user=user,
             must_change_password=True,
         ).exists()
+        pages = page_access_for_request(request)
+        return password_check_satisfied and (
+            pages is None or user_has_page_access(user, pages)
+        )
 
 
 class StaffCommunicationAPIView(APIView):

@@ -770,6 +770,27 @@ class StaffProfile(models.Model):
         return f"Staff profile for {self.user.get_username()}"
 
 
+class StaffRolePageGrant(models.Model):
+    group = models.ForeignKey(
+        "auth.Group",
+        on_delete=models.CASCADE,
+        related_name="page_access_grants",
+    )
+    page_id = models.CharField(max_length=40)
+
+    class Meta:
+        ordering = ["group__name", "page_id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("group", "page_id"),
+                name="unique_staff_role_page_grant",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.group.name}: {self.page_id}"
+
+
 class StaffCommunicationSettings(models.Model):
     messaging_enabled = models.BooleanField(default=True)
     voice_enabled = models.BooleanField(default=False)

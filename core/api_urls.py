@@ -42,6 +42,8 @@ from .staff_api_views import (
     StaffAccountPasswordReset,
     StaffAccountPasswordVerify,
     StaffAccountRoles,
+    StaffPageAccessView,
+    StaffRolePageAccess,
     SystemConfigurationView,
     SystemSettingsAuditLogView,
     StaffCategoryDetail,
@@ -173,6 +175,21 @@ urlpatterns = [
         "staff/account-roles/",
         StaffAccountRoles.as_view(),
         name="staff_api_account_roles",
+    ),
+    path(
+        "staff/account-roles/page-access/",
+        StaffRolePageAccess.as_view(),
+        name="staff_api_role_page_access_list",
+    ),
+    path(
+        "staff/account-roles/<int:pk>/page-access/",
+        StaffRolePageAccess.as_view(),
+        name="staff_api_role_page_access",
+    ),
+    path(
+        "staff/page-access/",
+        StaffPageAccessView.as_view(),
+        name="staff_api_page_access",
     ),
     path(
         "staff/settings/",

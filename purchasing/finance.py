@@ -38,6 +38,7 @@ from core.models import (
     ResortConfiguration,
     SalesDocument,
 )
+from core.page_access import user_has_page_access
 from .models import (
     AccountingPeriod,
     BusinessLiability,
@@ -2000,24 +2001,29 @@ class FinanceEmployees(FinanceAPIView):
     required_roles = PAYROLL_MANAGER_ROLES
 
     def get(self, request):
-        return Response(
-            [
-                {
-                    "id": row.pk,
-                    "name": row.name,
-                    "employee_number": row.employee_number,
-                    "phone": row.phone,
-                    "email": row.email,
-                    "department": row.department.name if row.department_id else "",
-                    "basic_salary_ugx": str(row.basic_salary_ugx),
-                    "pay_basis": row.pay_basis,
-                    "daily_rate_ugx": str(row.daily_rate_ugx),
-                    "scheduled_weekdays": row.scheduled_weekdays,
-                    "is_active": row.is_active,
-                }
-                for row in FinanceEmployee.objects.select_related("department").all()
-            ]
-        )
+        can_view_pay = user_has_page_access(request.user, ("payroll",))
+        employees = []
+        for row in FinanceEmployee.objects.select_related("department").all():
+            employee = {
+                "id": row.pk,
+                "name": row.name,
+                "employee_number": row.employee_number,
+                "phone": row.phone,
+                "email": row.email,
+                "department": row.department.name if row.department_id else "",
+                "scheduled_weekdays": row.scheduled_weekdays,
+                "is_active": row.is_active,
+            }
+            if can_view_pay:
+                employee.update(
+                    {
+                        "basic_salary_ugx": str(row.basic_salary_ugx),
+                        "pay_basis": row.pay_basis,
+                        "daily_rate_ugx": str(row.daily_rate_ugx),
+                    }
+                )
+            employees.append(employee)
+        return Response(employees)
 
     def post(self, request):
         raise MethodNotAllowed(

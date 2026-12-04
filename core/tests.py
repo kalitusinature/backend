@@ -581,6 +581,7 @@ class PublicOrderingApiTests(TestCase):
         staff_user = get_user_model().objects.create_user(
             username="order-staff", password="staff-password", is_staff=True
         )
+        staff_user.groups.add(Group.objects.get(name="Admin"))
         token = Token.objects.create(user=staff_user)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
 
@@ -622,6 +623,7 @@ class PublicOrderingApiTests(TestCase):
             password="staff-password",
             is_staff=True,
         )
+        staff_user.groups.add(Group.objects.get(name="Admin"))
         token = Token.objects.create(user=staff_user)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
         order = Order.objects.create(
@@ -688,6 +690,7 @@ class PublicOrderingApiTests(TestCase):
         staff_user = get_user_model().objects.create_user(
             username="staff", password="staff-password", is_staff=True
         )
+        staff_user.groups.add(Group.objects.get(name="Admin"))
         token = Token.objects.create(user=staff_user)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
 
@@ -1059,6 +1062,7 @@ class PaymentReceiptApiTests(TestCase):
             email="staff@example.com",
             is_staff=True,
         )
+        self.staff.groups.add(Group.objects.get(name="Admin"))
         self.token = Token.objects.create(user=self.staff)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.token.key}")
         self.category = Category.objects.create(name="Receipt test category")
@@ -1426,6 +1430,7 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
             email="admin@example.com",
             is_staff=True,
         )
+        self.staff.groups.add(Group.objects.get(name="Admin"))
         self.staff_token = Token.objects.create(user=self.staff)
         self.category = Category.objects.create(name="Email test category")
         self.product = Product.objects.create(
@@ -2017,6 +2022,7 @@ class StaffApiTests(TestCase):
             email="admin@example.com",
             is_staff=True,
         )
+        self.staff.groups.add(Group.objects.get(name="Admin"))
         self.regular_user = get_user_model().objects.create_user(
             username="guest",
             password="guest-password",
@@ -2039,6 +2045,56 @@ class StaffApiTests(TestCase):
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {response.data['token']}"
         )
+
+    def test_staff_page_access_is_role_based_and_superuser_managed(self):
+        unassigned = get_user_model().objects.create_user(
+            username="unassigned-staff",
+            password="staff-password",
+            is_staff=True,
+        )
+        self.client.force_authenticate(unassigned)
+        denied_dashboard = self.client.get("/api/v1/staff/dashboard/")
+        own_access = self.client.get("/api/v1/staff/page-access/")
+        self.assertEqual(denied_dashboard.status_code, 403)
+        self.assertIn("account", own_access.data["pages"])
+        self.assertNotIn("expenses", own_access.data["pages"])
+        self.assertNotIn("dashboard", own_access.data["pages"])
+        self.assertEqual(
+            self.client.get("/api/v1/staff/account-roles/page-access/").status_code,
+            403,
+        )
+
+        role = Group.objects.get(name="Storekeeper")
+        role_admin = get_user_model().objects.create_superuser(
+            username="role-access-admin",
+            password="staff-password",
+            email="root@example.com",
+        )
+        self.client.force_authenticate(role_admin)
+        matrix = self.client.get("/api/v1/staff/account-roles/page-access/")
+        self.assertEqual(matrix.status_code, 200)
+        updated = self.client.put(
+            f"/api/v1/staff/account-roles/{role.pk}/page-access/",
+            {"pages": ["products"]},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertTrue(
+            SystemSettingsAuditLog.objects.filter(
+                category="role_page_access",
+                target_id=str(role.pk),
+            ).exists()
+        )
+
+        storekeeper = get_user_model().objects.create_user(
+            username="stock-staff",
+            password="staff-password",
+            is_staff=True,
+        )
+        storekeeper.groups.add(role)
+        self.client.force_authenticate(storekeeper)
+        self.assertEqual(self.client.get("/api/v1/staff/products/").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/staff/orders/").status_code, 403)
 
     def test_staff_can_delete_unlinked_catalog_records(self):
         self.login_as_staff()
@@ -2513,7 +2569,7 @@ class StaffApiTests(TestCase):
         new_staff_client.credentials(HTTP_AUTHORIZATION=f"Token {changed.data['token']}")
         self.assertEqual(
             new_staff_client.get("/api/v1/staff/dashboard/").status_code,
-            200,
+            403,
         )
 
     def test_superuser_can_reset_password_and_deactivate_staff(self):
@@ -2534,6 +2590,7 @@ class StaffApiTests(TestCase):
             password="initial-password",
             is_staff=True,
         )
+        staff.groups.add(Group.objects.get(name="Admin"))
         staff_token = Token.objects.create(user=staff)
         staff_client = APIClient()
         staff_client.credentials(HTTP_AUTHORIZATION=f"Token {staff_token.key}")
@@ -3181,6 +3238,7 @@ class StaffSalesDocumentApiTests(TestCase):
             password="staff-password",
             is_staff=True,
         )
+        self.staff.groups.add(Group.objects.get(name="Admin"))
         self.category = Category.objects.create(name="Sales drinks")
         self.product = Product.objects.create(
             name="Soda bottle",
@@ -3371,6 +3429,7 @@ class SupportTicketApiTests(TestCase):
             password="staff-password",
             is_staff=True,
         )
+        staff.groups.add(Group.objects.get(name="Admin"))
         token = Token.objects.create(user=staff)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
 

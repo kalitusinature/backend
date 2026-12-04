@@ -14,7 +14,15 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from core.models import Category, Order, OrderItem, Payment, Product, SalesDocument
+from core.models import (
+    Category,
+    Order,
+    OrderItem,
+    Payment,
+    Product,
+    SalesDocument,
+    StaffRolePageGrant,
+)
 from .models import (
     CashFinanceAccount,
     EmployeeAdvanceRepayment,
@@ -1638,11 +1646,13 @@ class EmployeeSelfServiceApiTests(TestCase):
             password="employee-password",
             is_staff=True,
         )
+        self.employee_user.groups.add(Group.objects.get(name="Employee"))
         self.other_user = user_model.objects.create_user(
             username="other-self-service-employee",
             password="other-password",
             is_staff=True,
         )
+        self.other_user.groups.add(Group.objects.get(name="Employee"))
         self.employee = FinanceEmployee.objects.create(
             name="Self Service Employee",
             employee_number="ESS-001",
@@ -1969,6 +1979,7 @@ class StaffExpenseRequestsApiTests(TestCase):
             password="expense-worker-password",
             is_staff=True,
         )
+        self.worker.groups.add(Group.objects.get(name="Employee"))
         self.manager = user_model.objects.create_user(
             username="expense-manager",
             password="expense-manager-password",
@@ -2017,6 +2028,7 @@ class StaffExpenseRequestsApiTests(TestCase):
             password="another-expense-worker-password",
             is_staff=True,
         )
+        other_worker.groups.add(Group.objects.get(name="Employee"))
         other_worker_client = APIClient()
         other_worker_client.credentials(
             HTTP_AUTHORIZATION=(
@@ -2070,6 +2082,19 @@ class StaffExpenseRequestsApiTests(TestCase):
         self.assertEqual(totals["debit"], Decimal("25000.00"))
         self.assertEqual(totals["credit"], Decimal("25000.00"))
         finance_register = self.manager_client.get(
+            "/api/v1/staff/purchasing/finance/transactions/"
+        )
+        self.assertEqual(finance_register.status_code, 403, finance_register.data)
+        admin = get_user_model().objects.create_superuser(
+            username="expense-register-admin",
+            email="expense-register-admin@example.com",
+            password="expense-register-admin-password",
+        )
+        admin_client = APIClient()
+        admin_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=admin).key}"
+        )
+        finance_register = admin_client.get(
             "/api/v1/staff/purchasing/finance/transactions/"
         )
         self.assertEqual(finance_register.status_code, 200, finance_register.data)
@@ -2301,6 +2326,31 @@ class StaffManagementFoundationApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+    def test_attendance_page_access_does_not_expose_employee_pay(self):
+        role = Group.objects.create(name="Attendance-only test")
+        StaffRolePageGrant.objects.create(group=role, page_id="attendance")
+        user = get_user_model().objects.create_user(
+            username="attendance-only",
+            password="attendance-password",
+            is_staff=True,
+        )
+        user.groups.add(role)
+        FinanceEmployee.objects.create(
+            name="Attendance Employee",
+            employee_number="ATT-001",
+            basic_salary_ugx=Decimal("950000.00"),
+        )
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=user).key}"
+        )
+
+        response = client.get("/api/v1/staff/purchasing/finance/employees/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("basic_salary_ugx", response.data[0])
+        self.assertNotIn("daily_rate_ugx", response.data[0])
 
     def test_position_must_match_employee_department(self):
         kitchen = FinanceDepartment.objects.create(name="Kitchen", code="KITCHEN")

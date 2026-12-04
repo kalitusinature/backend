@@ -1,0 +1,110 @@
+from .models import StaffProfile, StaffRolePageGrant
+
+
+PAGE_ACCESS_OPTIONS = (
+    {"id": "dashboard", "label": "Dashboard"},
+    {"id": "orders", "label": "Orders"},
+    {"id": "chats", "label": "Customer chat"},
+    {"id": "support-tickets", "label": "Support tickets"},
+    {"id": "messages-calls", "label": "Messages"},
+    {"id": "products", "label": "Products & Inventory"},
+    {"id": "purchases", "label": "Purchases & Suppliers"},
+    {"id": "expenses", "label": "Expenses"},
+    {"id": "staff", "label": "Staff Management"},
+    {"id": "staff-requests", "label": "Staff Requests"},
+    {"id": "attendance", "label": "Attendance"},
+    {"id": "employee-self-service", "label": "Employee Self-Service"},
+    {"id": "payroll", "label": "Payroll"},
+    {"id": "finance", "label": "Finance & Accounting"},
+    {"id": "reservations", "label": "Reservations"},
+    {"id": "payment-receipts", "label": "Payment receipts"},
+    {"id": "invoices", "label": "Invoices"},
+    {"id": "lodges", "label": "Lodges & cottages"},
+    {"id": "settings", "label": "Settings"},
+)
+PAGE_ACCESS_IDS = frozenset(option["id"] for option in PAGE_ACCESS_OPTIONS)
+
+PAGE_ACCESS_ROUTES = (
+    ("/api/v1/staff/dashboard/", ("dashboard",)),
+    ("/api/v1/staff/orders/", ("orders",)),
+    ("/api/v1/staff/chats/", ("chats",)),
+    ("/api/v1/staff/support-tickets/", ("support-tickets",)),
+    ("/api/v1/staff/communications/", ("messages-calls",)),
+    ("/api/v1/staff/products/", ("products",)),
+    ("/api/v1/staff/categories/", ("products",)),
+    ("/api/v1/staff/lodges/", ("lodges",)),
+    ("/api/v1/staff/lodge-blockouts/", ("lodges",)),
+    ("/api/v1/staff/reservations/", ("reservations",)),
+    ("/api/v1/staff/payments/", ("payment-receipts",)),
+    ("/api/v1/staff/payment-receipts/", ("payment-receipts",)),
+    ("/api/v1/staff/invoices/", ("invoices",)),
+    ("/api/v1/staff/settings/audit/", ("settings",)),
+    ("/api/v1/staff/settings/", ("settings",)),
+    (
+        "/api/v1/staff/purchasing/employee-self-service/",
+        ("employee-self-service",),
+    ),
+    (
+        "/api/v1/staff/purchasing/staff-management/requests/",
+        ("staff-requests",),
+    ),
+    (
+        "/api/v1/staff/purchasing/staff-management/",
+        ("staff",),
+    ),
+    ("/api/v1/staff/purchasing/expenses/", ("expenses",)),
+    (
+        "/api/v1/staff/purchasing/finance/payroll/attendance/",
+        ("attendance",),
+    ),
+    (
+        "/api/v1/staff/purchasing/finance/payroll/",
+        ("payroll",),
+    ),
+    (
+        "/api/v1/staff/purchasing/finance/employees/",
+        ("attendance", "payroll"),
+    ),
+    ("/api/v1/staff/purchasing/finance/", ("finance",)),
+    ("/api/v1/staff/purchasing/inventory/", ("products",)),
+    ("/api/v1/staff/purchasing/recipes/", ("products",)),
+    ("/api/v1/staff/purchasing/", ("purchases",)),
+)
+
+
+def page_access_for_request(request):
+    path = request.path_info
+    for prefix, pages in PAGE_ACCESS_ROUTES:
+        if path.startswith(prefix):
+            if prefix == "/api/v1/staff/settings/" and request.method in {
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            }:
+                return None
+            return pages
+    return None
+
+
+def effective_page_access(user):
+    if user.is_superuser:
+        return set(PAGE_ACCESS_IDS) | {"account"}
+
+    if StaffProfile.objects.filter(user=user, must_change_password=True).exists():
+        return {"account"}
+
+    page_ids = {"account"}
+    group_ids = user.groups.values_list("id", flat=True)
+    page_ids.update(
+        StaffRolePageGrant.objects.filter(group_id__in=group_ids).values_list(
+            "page_id", flat=True
+        )
+    )
+
+    return page_ids
+
+
+def user_has_page_access(user, pages):
+    if not user or not user.is_authenticated or not user.is_staff:
+        return False
+    return bool(effective_page_access(user).intersection(pages))

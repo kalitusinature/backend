@@ -16,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import StaffProfile
+from core.page_access import page_access_for_request, user_has_page_access
 from .models import (
     FinanceDepartment,
     FinanceEmployee,
@@ -37,6 +38,9 @@ class StaffManagementPermission(BasePermission):
             return False
         if user.is_superuser:
             return True
+        pages = page_access_for_request(request)
+        if pages is not None:
+            return user_has_page_access(user, pages)
         return user.groups.filter(name__in=STAFF_MANAGEMENT_ROLES).exists()
 
 
