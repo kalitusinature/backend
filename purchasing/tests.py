@@ -30,6 +30,9 @@ from .models import (
     InventoryStockTransfer,
     JournalEntry,
     ManualFinanceTransaction,
+    PayrollAttendance,
+    PayrollAttendanceAudit,
+    PayrollLine,
     PaymentAllocation,
     PurchaseOrder,
     PurchasingItem,
@@ -1393,6 +1396,220 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             Decimal(trial.data["total_credit"]),
         )
 
+    def test_monthly_payroll_preview_uses_attendance_and_posts_auditable_snapshot(self):
+        employee = FinanceEmployee.objects.create(
+            name="Monthly Cook",
+            employee_number="PAY-MONTHLY-001",
+            basic_salary_ugx=Decimal("600000.00"),
+            pay_basis=FinanceEmployee.PayBasis.MONTHLY,
+            scheduled_weekdays=[0, 1, 2, 3, 4, 5, 6],
+        )
+        for day in range(1, 31):
+            response = self.client.post(
+                "/api/v1/staff/purchasing/finance/payroll/attendance/",
+                {
+                    "date": f"2026-04-{day:02d}",
+                    "entries": [{
+                        "employee_id": employee.pk,
+                        "status": "absent" if day == 1 else "present",
+                        "worked_hours": (
+                            "0" if day == 1 else
+                            "6" if day == 2 else
+                            "10" if day == 3 else
+                            "8"
+                        ),
+                        "note": "Recorded for payroll test",
+                    }],
+                },
+                format="json",
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(PayrollAttendance.objects.count(), 30)
+        self.assertEqual(PayrollAttendanceAudit.objects.count(), 30)
+
+        preview = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/preview/",
+            {
+                "start_date": "2026-04-01",
+                "end_date": "2026-04-30",
+                "employee_ids": [employee.pk],
+            },
+            format="json",
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        line = preview.data["lines"][0]
+        self.assertEqual(line["daily_rate_ugx"], "20000.00")
+        self.assertEqual(line["hourly_rate_ugx"], "2500.00")
+        self.assertEqual(line["missed_day_deduction_ugx"], "20000.00")
+        self.assertEqual(line["short_hours_deduction_ugx"], "5000.00")
+        self.assertEqual(line["overtime_ugx"], "5000.00")
+        self.assertEqual(line["net_salary_ugx"], "580000.00")
+
+        first_correction = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/attendance/",
+            {
+                "date": "2026-04-02",
+                "entries": [{
+                    "employee_id": employee.pk,
+                    "status": "present",
+                    "worked_hours": "7",
+                    "note": "Corrected before approval",
+                }],
+            },
+            format="json",
+        )
+        self.assertEqual(first_correction.status_code, 200, first_correction.data)
+        expense = FinanceAccount.objects.get(code="5000")
+        liability = FinanceAccount.objects.filter(
+            account_type=FinanceAccount.AccountType.LIABILITY
+        ).first()
+        stale_approval = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/",
+            {
+                "name": "April payroll",
+                "start_date": "2026-04-01",
+                "end_date": "2026-04-30",
+                "employee_ids": [employee.pk],
+                "salary_expense_account_id": expense.pk,
+                "salary_liability_account_id": liability.pk,
+                "preview_hash": preview.data["preview_hash"],
+            },
+            format="json",
+        )
+        self.assertEqual(stale_approval.status_code, 400, stale_approval.data)
+
+        preview = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/preview/",
+            {
+                "start_date": "2026-04-01",
+                "end_date": "2026-04-30",
+                "employee_ids": [employee.pk],
+            },
+            format="json",
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data["lines"][0]["net_salary_ugx"], "582500.00")
+        approved = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/",
+            {
+                "name": "April payroll",
+                "start_date": "2026-04-01",
+                "end_date": "2026-04-30",
+                "employee_ids": [employee.pk],
+                "salary_expense_account_id": expense.pk,
+                "salary_liability_account_id": liability.pk,
+                "preview_hash": preview.data["preview_hash"],
+            },
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 201, approved.data)
+        self.assertEqual(approved.data["gross_ugx"], "582500.00")
+        payroll_line = PayrollLine.objects.get(employee=employee)
+        self.assertEqual(payroll_line.net_salary_ugx, Decimal("582500.00"))
+        self.assertEqual(payroll_line.calculation_snapshot["missed_days"], 1)
+        self.assertEqual(len(payroll_line.calculation_snapshot["attendance"]), 30)
+        journal = JournalEntry.objects.get(reference=approved.data["journal_reference"])
+        self.assertEqual(
+            journal.lines.aggregate(total=Sum("debit_ugx"))["total"],
+            Decimal("582500.00"),
+        )
+
+        corrected_attendance = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/attendance/",
+            {
+                "date": "2026-04-02",
+                "entries": [{
+                    "employee_id": employee.pk,
+                    "status": "present",
+                    "worked_hours": "6",
+                    "note": "Changed after approval",
+                }],
+            },
+            format="json",
+        )
+        self.assertEqual(corrected_attendance.status_code, 200, corrected_attendance.data)
+        payroll_line.refresh_from_db()
+        self.assertEqual(payroll_line.net_salary_ugx, Decimal("582500.00"))
+        self.assertEqual(
+            PayrollAttendanceAudit.objects.filter(
+                attendance__work_date="2026-04-02"
+            ).order_by("id").last().previous_values["worked_hours"],
+            "7.00",
+        )
+
+        pdf = self.client.get(
+            f"/api/v1/staff/purchasing/finance/payroll/{approved.data['id']}/payslips/{employee.pk}.pdf"
+        )
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+
+    def test_casual_pay_is_based_on_attended_days_and_extra_hours(self):
+        employee = FinanceEmployee.objects.create(
+            name="Casual Cleaner",
+            employee_number="PAY-CASUAL-001",
+            pay_basis=FinanceEmployee.PayBasis.DAILY,
+            daily_rate_ugx=Decimal("80000.00"),
+            scheduled_weekdays=[0],
+        )
+        entries = [
+            {"employee_id": employee.pk, "status": "present", "worked_hours": "10"},
+            {"employee_id": employee.pk, "status": "present", "worked_hours": "4"},
+            {"employee_id": employee.pk, "status": "present", "worked_hours": "8"},
+            {"employee_id": employee.pk, "status": "present", "worked_hours": "8"},
+            {"employee_id": employee.pk, "status": "absent", "worked_hours": "0"},
+        ]
+        for work_date, entry in zip(
+            ("2026-04-01", "2026-04-06", "2026-04-13", "2026-04-20", "2026-04-27"),
+            entries,
+        ):
+            response = self.client.post(
+                "/api/v1/staff/purchasing/finance/payroll/attendance/",
+                {"date": work_date, "entries": [entry]},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+
+        preview = self.client.post(
+            "/api/v1/staff/purchasing/finance/payroll/preview/",
+            {
+                "start_date": "2026-04-01",
+                "end_date": "2026-04-30",
+                "employee_ids": [employee.pk],
+            },
+            format="json",
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        line = preview.data["lines"][0]
+        self.assertEqual(line["basic_salary_ugx"], "280000.00")
+        self.assertEqual(line["overtime_ugx"], "20000.00")
+        self.assertEqual(line["missed_days"], 1)
+        self.assertEqual(line["net_salary_ugx"], "300000.00")
+
+    def test_non_manager_cannot_read_or_change_payroll_attendance(self):
+        user = get_user_model().objects.create_user(
+            username="payroll-storekeeper",
+            password="payroll-password",
+            is_staff=True,
+        )
+        user.groups.add(Group.objects.get(name="Storekeeper"))
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=user).key}"
+        )
+        for path in (
+            "/api/v1/staff/purchasing/finance/employees/",
+            "/api/v1/staff/purchasing/finance/payroll/",
+            "/api/v1/staff/purchasing/finance/payroll/attendance/",
+        ):
+            response = client.get(path)
+            self.assertEqual(response.status_code, 403, response.data)
+        attendance_write = client.post(
+            "/api/v1/staff/purchasing/finance/payroll/attendance/",
+            {},
+            format="json",
+        )
+        self.assertEqual(attendance_write.status_code, 403, attendance_write.data)
+
 
 class StaffExpenseRequestsApiTests(TestCase):
     def setUp(self):
@@ -1621,6 +1838,18 @@ class StaffManagementFoundationApiTests(TestCase):
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
         )
+        self.payroll_manager = user_model.objects.create_user(
+            username="payroll-manager",
+            password="payroll-manager-password",
+            is_staff=True,
+        )
+        self.payroll_manager.groups.add(Group.objects.get(name="Purchasing Manager"))
+        self.payroll_client = APIClient()
+        self.payroll_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=self.payroll_manager).key}"
+            )
+        )
 
     def test_staff_records_are_shared_with_payroll(self):
         department_response = self.client.post(
@@ -1651,6 +1880,7 @@ class StaffManagementFoundationApiTests(TestCase):
                 "position_id": position_response.data["id"],
                 "employment_type": "permanent",
                 "basic_salary_ugx": "950000.00",
+                "scheduled_weekdays": [0, 1, 2, 3, 4],
                 "national_id": "NIN-PRIVATE-001",
                 "bank_account_number": "123456789",
             },
@@ -1662,7 +1892,11 @@ class StaffManagementFoundationApiTests(TestCase):
         self.assertEqual(employee.position_id, position_response.data["id"])
         self.assertEqual(employee.basic_salary_ugx, Decimal("950000.00"))
 
-        payroll_employees = self.client.get(
+        denied_payroll_employees = self.client.get(
+            "/api/v1/staff/purchasing/finance/employees/"
+        )
+        self.assertEqual(denied_payroll_employees.status_code, 403)
+        payroll_employees = self.payroll_client.get(
             "/api/v1/staff/purchasing/finance/employees/"
         )
         self.assertEqual(payroll_employees.status_code, 200, payroll_employees.data)
@@ -1688,11 +1922,11 @@ class StaffManagementFoundationApiTests(TestCase):
             format="json",
         )
         self.assertEqual(updated_response.status_code, 200, updated_response.data)
-        payroll_employees = self.client.get(
+        payroll_employees = self.payroll_client.get(
             "/api/v1/staff/purchasing/finance/employees/"
         )
         self.assertEqual(payroll_employees.data[0]["basic_salary_ugx"], "1000000.00")
-        legacy_create = self.client.post(
+        legacy_create = self.payroll_client.post(
             "/api/v1/staff/purchasing/finance/employees/",
             {"name": "Duplicate route", "employee_number": "KAL-EMP-003"},
             format="json",

@@ -1,5 +1,8 @@
-from decimal import Decimal, InvalidOperation
-from datetime import date
+import calendar
+import hashlib
+import json
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import date, timedelta
 from io import BytesIO, StringIO
 import csv
 
@@ -26,6 +29,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from xml.sax.saxutils import escape
 
 from core.models import (
     LodgeReservation,
@@ -51,6 +55,8 @@ from .models import (
     LiabilityPayment,
     LivestockFinanceAsset,
     ManualFinanceTransaction,
+    PayrollAttendance,
+    PayrollAttendanceAudit,
     PayrollLine,
     PayrollPeriod,
     PaymentAllocation,
@@ -66,6 +72,199 @@ from .services import create_journal_entry
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
+STANDARD_HOURS_PER_DAY = Decimal("8.00")
+PAYROLL_MANAGER_ROLES = (MANAGER, "Manager", "Admin", "Administrator")
+
+
+def _payroll_period_dates(data):
+    start = parse_date_or_today(data.get("start_date"), "start_date")
+    end = parse_date_or_today(data.get("end_date"), "end_date")
+    if start.year != end.year or start.month != end.month:
+        raise ValidationError({"end_date": "Payroll must cover one full calendar month."})
+    last_day = calendar.monthrange(start.year, start.month)[1]
+    if start.day != 1 or end.day != last_day:
+        raise ValidationError({"end_date": "Use the first and last day of the payroll month."})
+    period_for_date(start)
+    period_for_date(end)
+    return start, end
+
+
+def _payroll_employee_ids(data, lock=False):
+    raw_ids = data.get("employee_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise ValidationError({"employee_ids": "Select at least one employee."})
+    ids = []
+    for raw_id in raw_ids:
+        employee_id = integer_value(raw_id, "employee_ids")
+        if employee_id in ids:
+            raise ValidationError({"employee_ids": "Each employee can only be selected once."})
+        ids.append(employee_id)
+    employees_query = FinanceEmployee.objects.filter(pk__in=ids, is_active=True)
+    if lock:
+        employees_query = employees_query.select_for_update()
+    employees = list(employees_query.order_by("name"))
+    if len(employees) != len(ids):
+        raise ValidationError({"employee_ids": "Choose active employees only."})
+    return employees
+
+
+def _money(value):
+    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _payroll_preview_hash(start, end, calculations):
+    preview = {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "lines": calculations,
+    }
+    return hashlib.sha256(
+        json.dumps(preview, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _payroll_calculations(start, end, employees, lock=False):
+    calculations = []
+    for employee in employees:
+        weekdays = employee.scheduled_weekdays
+        if not weekdays:
+            raise ValidationError({
+                "employees": f"Set scheduled weekdays for {employee.name} before processing payroll."
+            })
+        if employee.pay_basis == FinanceEmployee.PayBasis.DAILY and employee.daily_rate_ugx <= ZERO:
+            raise ValidationError({
+                "employees": f"Set a daily rate for {employee.name} before processing payroll."
+            })
+        if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY and employee.basic_salary_ugx <= ZERO:
+            raise ValidationError({
+                "employees": f"Set a monthly salary for {employee.name} before processing payroll."
+            })
+
+        attendance_query = PayrollAttendance.objects.filter(
+            employee=employee,
+            work_date__range=(start, end),
+        )
+        if lock:
+            attendance_query = attendance_query.select_for_update()
+        attendance_rows = list(attendance_query.order_by("work_date"))
+        attendance_by_date = {row.work_date: row for row in attendance_rows}
+        scheduled_dates = []
+        current_date = start
+        while current_date <= end:
+            if current_date.weekday() in weekdays:
+                scheduled_dates.append(current_date)
+            current_date += timedelta(days=1)
+        missing_dates = [
+            work_date for work_date in scheduled_dates
+            if work_date not in attendance_by_date
+        ]
+        if missing_dates:
+            raise ValidationError({
+                "attendance": (
+                    f"{employee.name} is missing attendance for "
+                    f"{len(missing_dates)} scheduled day(s)."
+                )
+            })
+
+        hourly_rate = (
+            employee.basic_salary_ugx / Decimal("30") / STANDARD_HOURS_PER_DAY
+            if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY
+            else employee.daily_rate_ugx / STANDARD_HOURS_PER_DAY
+        )
+        daily_rate = (
+            employee.basic_salary_ugx / Decimal("30")
+            if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY
+            else employee.daily_rate_ugx
+        )
+        basic = employee.basic_salary_ugx if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY else ZERO
+        overtime_hours = ZERO
+        short_hours = ZERO
+        missed_days = 0
+        days_worked = 0
+        overtime_pay = ZERO
+        missed_day_deduction = ZERO
+        short_hours_deduction = ZERO
+        attendance_snapshot = []
+
+        for attendance in attendance_rows:
+            is_scheduled = attendance.work_date.weekday() in weekdays
+            hours = attendance.worked_hours
+            if attendance.status == PayrollAttendance.Status.ABSENT:
+                missed_days += 1
+                if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY:
+                    missed_day_deduction += daily_rate
+            else:
+                days_worked += 1
+                regular_hours = min(hours, STANDARD_HOURS_PER_DAY)
+                if employee.pay_basis == FinanceEmployee.PayBasis.DAILY:
+                    basic += daily_rate * regular_hours / STANDARD_HOURS_PER_DAY
+                if is_scheduled and hours < STANDARD_HOURS_PER_DAY:
+                    shortfall = STANDARD_HOURS_PER_DAY - hours
+                    short_hours += shortfall
+                    if employee.pay_basis == FinanceEmployee.PayBasis.MONTHLY:
+                        short_hours_deduction += shortfall * hourly_rate
+                if employee.pay_basis == FinanceEmployee.PayBasis.DAILY:
+                    extra_hours = max(hours - STANDARD_HOURS_PER_DAY, ZERO)
+                else:
+                    extra_hours = (
+                        max(hours - STANDARD_HOURS_PER_DAY, ZERO)
+                        if is_scheduled
+                        else hours
+                    )
+                overtime_hours += extra_hours
+                overtime_pay += extra_hours * hourly_rate
+            attendance_snapshot.append({
+                "date": attendance.work_date.isoformat(),
+                "status": attendance.status,
+                "worked_hours": str(attendance.worked_hours),
+                "note": attendance.note,
+            })
+
+        deductions = _money(missed_day_deduction + short_hours_deduction)
+        basic = _money(basic)
+        overtime_pay = _money(overtime_pay)
+        net = basic + overtime_pay - deductions
+        if net < ZERO:
+            raise ValidationError({
+                "employees": f"Attendance deductions exceed pay for {employee.name}."
+            })
+        calculations.append({
+            "employee_id": employee.pk,
+            "employee_name": employee.name,
+            "employee_number": employee.employee_number,
+            "pay_basis": employee.pay_basis,
+            "basic_salary_ugx": str(basic),
+            "daily_rate_ugx": str(_money(daily_rate)),
+            "hourly_rate_ugx": str(_money(hourly_rate)),
+            "scheduled_days": len(scheduled_dates),
+            "days_worked": days_worked,
+            "missed_days": missed_days,
+            "short_hours": str(short_hours),
+            "overtime_hours": str(overtime_hours),
+            "overtime_ugx": str(overtime_pay),
+            "missed_day_deduction_ugx": str(_money(missed_day_deduction)),
+            "short_hours_deduction_ugx": str(_money(short_hours_deduction)),
+            "deductions_ugx": str(deductions),
+            "paye_ugx": str(ZERO),
+            "nssf_ugx": str(ZERO),
+            "net_salary_ugx": str(net),
+            "attendance": attendance_snapshot,
+        })
+    return calculations
+
+
+def _attendance_payload(row):
+    return {
+        "id": row.pk,
+        "employee_id": row.employee_id,
+        "employee_name": row.employee.name,
+        "employee_number": row.employee.employee_number,
+        "date": row.work_date.isoformat(),
+        "status": row.status,
+        "worked_hours": str(row.worked_hours),
+        "note": row.note,
+        "updated_at": row.updated_at.isoformat(),
+    }
 
 
 def parse_date_or_today(value, field):
@@ -1038,8 +1237,168 @@ class FinanceLiabilities(FinanceAPIView):
         )
 
 
+class FinancePayrollAttendance(FinanceAPIView):
+    required_roles = PAYROLL_MANAGER_ROLES
+
+    def get(self, request):
+        work_date = parse_date_or_today(
+            request.query_params.get("date"),
+            "date",
+        )
+        rows = PayrollAttendance.objects.filter(
+            work_date=work_date,
+        ).select_related("employee")
+        return Response({
+            "date": work_date.isoformat(),
+            "records": [_attendance_payload(row) for row in rows],
+        })
+
+    @transaction.atomic
+    def post(self, request):
+        work_date = parse_date_or_today(request.data.get("date"), "date")
+        entries = request.data.get("entries")
+        if not isinstance(entries, list) or not entries:
+            raise ValidationError({"entries": "Add at least one attendance record."})
+        employee_ids = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValidationError({"entries": "Each attendance record must be an object."})
+            employee_id = integer_value(entry.get("employee_id"), "employee_id")
+            if employee_id in employee_ids:
+                raise ValidationError({"entries": "Each employee can only appear once per date."})
+            employee_ids.append(employee_id)
+        employees = {
+            employee.pk: employee
+            for employee in FinanceEmployee.objects.filter(
+                pk__in=employee_ids,
+                is_active=True,
+            )
+        }
+        if len(employees) != len(employee_ids):
+            raise ValidationError({"entries": "Choose active employees only."})
+
+        updated_records = []
+        for entry in entries:
+            employee = employees[integer_value(entry.get("employee_id"), "employee_id")]
+            if not employee.scheduled_weekdays:
+                raise ValidationError({
+                    "entries": f"Set scheduled weekdays for {employee.name} first."
+                })
+            status = str(entry.get("status", "")).strip()
+            if status not in PayrollAttendance.Status.values:
+                raise ValidationError({"status": "Choose present or absent."})
+            hours = decimal_value(
+                entry.get("worked_hours", "0"),
+                "worked_hours",
+                maximum=Decimal("24.00"),
+            )
+            if status == PayrollAttendance.Status.PRESENT and hours <= ZERO:
+                raise ValidationError({"worked_hours": "Present employees must have worked hours greater than zero."})
+            if status == PayrollAttendance.Status.ABSENT:
+                if hours != ZERO:
+                    raise ValidationError({"worked_hours": "Absent employees must have zero worked hours."})
+                if work_date.weekday() not in employee.scheduled_weekdays:
+                    raise ValidationError({"status": "Only scheduled workdays can be marked absent."})
+            note = str(entry.get("note", "") or "").strip()
+            if len(note) > 240:
+                raise ValidationError({"note": "Notes must be 240 characters or fewer."})
+
+            attendance = PayrollAttendance.objects.select_for_update().filter(
+                employee=employee,
+                work_date=work_date,
+            ).first()
+            previous_values = None
+            if attendance:
+                previous_values = {
+                    "status": attendance.status,
+                    "worked_hours": str(attendance.worked_hours),
+                    "note": attendance.note,
+                }
+                changed = (
+                    attendance.status != status
+                    or attendance.worked_hours != hours
+                    or attendance.note != note
+                )
+                if changed:
+                    attendance.status = status
+                    attendance.worked_hours = hours
+                    attendance.note = note
+                    attendance.updated_by = request.user
+                    attendance.save(
+                        update_fields=(
+                            "status",
+                            "worked_hours",
+                            "note",
+                            "updated_by",
+                            "updated_at",
+                        )
+                    )
+            else:
+                attendance = PayrollAttendance.objects.create(
+                    employee=employee,
+                    work_date=work_date,
+                    status=status,
+                    worked_hours=hours,
+                    note=note,
+                    created_by=request.user,
+                    updated_by=request.user,
+                )
+            if previous_values is None or (
+                previous_values["status"] != status
+                or previous_values["worked_hours"] != str(hours)
+                or previous_values["note"] != note
+            ):
+                PayrollAttendanceAudit.objects.create(
+                    attendance=attendance,
+                    actor=request.user,
+                    previous_values=previous_values,
+                    new_values={
+                        "status": status,
+                        "worked_hours": str(hours),
+                        "note": note,
+                    },
+                )
+            updated_records.append(attendance)
+        return Response({
+            "date": work_date.isoformat(),
+            "records": [
+                _attendance_payload(row)
+                for row in PayrollAttendance.objects.filter(
+                    pk__in=[record.pk for record in updated_records]
+                ).select_related("employee")
+            ],
+        })
+
+
+class FinancePayrollPreview(FinanceAPIView):
+    required_roles = PAYROLL_MANAGER_ROLES
+
+    def post(self, request):
+        start, end = _payroll_period_dates(request.data)
+        employees = _payroll_employee_ids(request.data)
+        rows = _payroll_calculations(start, end, employees)
+        gross = sum(
+            (
+                Decimal(row["basic_salary_ugx"])
+                + Decimal(row["overtime_ugx"])
+                - Decimal(row["deductions_ugx"])
+                for row in rows
+            ),
+            ZERO,
+        )
+        net = sum((Decimal(row["net_salary_ugx"]) for row in rows), ZERO)
+        return Response({
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "gross_ugx": str(_money(gross)),
+            "net_ugx": str(_money(net)),
+            "preview_hash": _payroll_preview_hash(start, end, rows),
+            "lines": rows,
+        })
+
+
 class FinancePayroll(FinanceAPIView):
-    required_roles = (*PURCHASING_ROLES, "HR Manager", "Payroll Officer")
+    required_roles = PAYROLL_MANAGER_ROLES
 
     def get(self, request):
         return Response(
@@ -1056,6 +1415,7 @@ class FinancePayroll(FinanceAPIView):
                                 line.basic_salary_ugx
                                 + line.allowances_ugx
                                 + line.overtime_ugx
+                                - line.deductions_ugx
                                 for line in row.lines.all()
                             ),
                             ZERO,
@@ -1069,6 +1429,15 @@ class FinancePayroll(FinanceAPIView):
                     ),
                     "employees": row.lines.count(),
                     "journal_reference": row.journal_entry.reference if row.journal_entry_id else "",
+                    "lines": [
+                        {
+                            "employee_id": line.employee_id,
+                            "employee_name": line.employee.name,
+                            "net_salary_ugx": str(line.net_salary_ugx),
+                            "calculation": line.calculation_snapshot,
+                        }
+                        for line in row.lines.select_related("employee").all()
+                    ],
                 }
                 for row in PayrollPeriod.objects.prefetch_related("lines").all()
             ]
@@ -1076,12 +1445,20 @@ class FinancePayroll(FinanceAPIView):
 
     @transaction.atomic
     def post(self, request):
+        start, end = _payroll_period_dates(request.data)
+        if PayrollPeriod.objects.filter(start_date=start, end_date=end).exists():
+            raise ValidationError({"period": "Payroll has already been created for this month."})
+        employees = _payroll_employee_ids(request.data, lock=True)
+        calculations = _payroll_calculations(start, end, employees, lock=True)
+        if request.data.get("preview_hash") != _payroll_preview_hash(
+            start,
+            end,
+            calculations,
+        ):
+            raise ValidationError({
+                "preview_hash": "Attendance or pay settings changed. Preview payroll again before approval."
+            })
         name = str(request.data.get("name", "")).strip()
-        start = parse_date_or_today(request.data.get("start_date"), "start_date")
-        end = parse_date_or_today(request.data.get("end_date"), "end_date")
-        if start >= end:
-            raise ValidationError({"end_date": "End date must be after start date."})
-        period_for_date(start)
         payroll = PayrollPeriod.objects.create(
             name=name or f"Payroll {start:%Y-%m}",
             start_date=start,
@@ -1098,40 +1475,38 @@ class FinancePayroll(FinanceAPIView):
             pk=salary_liability_account_id,
             is_active=True,
         ).first()
-        if not salary_expense or not salary_liability:
+        if (
+            not salary_expense
+            or salary_expense.account_type != FinanceAccount.AccountType.EXPENSE
+            or not salary_liability
+            or salary_liability.account_type != FinanceAccount.AccountType.LIABILITY
+        ):
             raise ValidationError({"detail": "Choose salary expense and salary liability accounts."})
         gross_total = ZERO
         net_total = ZERO
-        lines = request.data.get("lines")
-        if not isinstance(lines, list) or not lines:
-            raise ValidationError({"lines": "Add at least one employee payroll line."})
-        for line in lines:
-            employee = FinanceEmployee.objects.filter(
-                pk=line.get("employee_id"),
-                is_active=True,
-            ).first()
-            if not employee:
-                raise ValidationError({"lines": "Choose active employees."})
-            basic = decimal_value(line.get("basic_salary_ugx", employee.basic_salary_ugx), "basic_salary_ugx")
-            allowances = decimal_value(line.get("allowances_ugx", "0"), "allowances_ugx")
-            overtime = decimal_value(line.get("overtime_ugx", "0"), "overtime_ugx")
-            deductions = decimal_value(line.get("deductions_ugx", "0"), "deductions_ugx")
-            paye = decimal_value(line.get("paye_ugx", "0"), "paye_ugx")
-            nssf = decimal_value(line.get("nssf_ugx", "0"), "nssf_ugx")
-            gross = basic + allowances + overtime
-            net = gross - deductions - paye - nssf
-            if net < ZERO:
-                raise ValidationError({"lines": "Net salary cannot be negative."})
+        for calculation in calculations:
+            employee = next(
+                row for row in employees
+                if row.pk == calculation["employee_id"]
+            )
+            basic = Decimal(calculation["basic_salary_ugx"])
+            overtime = Decimal(calculation["overtime_ugx"])
+            deductions = Decimal(calculation["deductions_ugx"])
+            paye = Decimal(calculation["paye_ugx"])
+            nssf = Decimal(calculation["nssf_ugx"])
+            net = Decimal(calculation["net_salary_ugx"])
+            gross = basic + overtime - deductions
             PayrollLine.objects.create(
                 payroll=payroll,
                 employee=employee,
                 basic_salary_ugx=basic,
-                allowances_ugx=allowances,
+                allowances_ugx=ZERO,
                 overtime_ugx=overtime,
                 deductions_ugx=deductions,
                 paye_ugx=paye,
                 nssf_ugx=nssf,
                 net_salary_ugx=net,
+                calculation_snapshot=calculation,
             )
             gross_total += gross
             net_total += net
@@ -1163,6 +1538,78 @@ class FinancePayroll(FinanceAPIView):
             },
             status=201,
         )
+
+
+class FinancePayrollPayslips(FinanceAPIView):
+    required_roles = PAYROLL_MANAGER_ROLES
+
+    def get(self, request, pk, employee_id):
+        payroll = PayrollPeriod.objects.filter(pk=pk).prefetch_related(
+            "lines__employee"
+        ).first()
+        if not payroll:
+            raise ValidationError({"detail": "Payroll period not found."})
+        line = payroll.lines.filter(employee_id=employee_id).select_related(
+            "employee"
+        ).first()
+        if not line:
+            raise ValidationError({"detail": "Employee payslip not found for this payroll period."})
+        response_buffer = BytesIO()
+        document = SimpleDocTemplate(
+            response_buffer,
+            pagesize=A4,
+            rightMargin=18 * mm,
+            leftMargin=18 * mm,
+            topMargin=18 * mm,
+            bottomMargin=18 * mm,
+        )
+        styles = getSampleStyleSheet()
+        snapshot = line.calculation_snapshot
+        story = [
+            Paragraph("Kalitusi Nature Resort - Payslip", styles["Title"]),
+            Spacer(1, 8 * mm),
+            Paragraph(f"Payroll period: {escape(payroll.name)} ({payroll.start_date} to {payroll.end_date})", styles["Normal"]),
+            Paragraph(f"Employee: {escape(line.employee.name)} - {escape(line.employee.employee_number)}", styles["Normal"]),
+            Paragraph(f"Pay basis: {snapshot.get('pay_basis', 'monthly')}", styles["Normal"]),
+            Spacer(1, 5 * mm),
+            Table(
+                [
+                    ["Pay item", "Details", "Amount (UGX)"],
+                    ["Base pay", "Monthly salary or days/hours worked", str(line.basic_salary_ugx)],
+                    ["Overtime", f"{snapshot.get('overtime_hours', '0')} hours at 1x hourly rate", str(line.overtime_ugx)],
+                    ["Missed-day deduction", f"{snapshot.get('missed_days', 0)} scheduled day(s)", str(snapshot.get("missed_day_deduction_ugx", "0"))],
+                    ["Short-hours deduction", f"{snapshot.get('short_hours', '0')} hours", str(snapshot.get("short_hours_deduction_ugx", "0"))],
+                    ["Other deductions", "PAYE and NSSF are entered separately when applicable", str(line.paye_ugx + line.nssf_ugx)],
+                    ["Net pay", "", str(line.net_salary_ugx)],
+                ],
+                colWidths=[48 * mm, 88 * mm, 38 * mm],
+            ),
+            Spacer(1, 5 * mm),
+            Paragraph("Attendance detail", styles["Heading2"]),
+            Table(
+                [["Date", "Status", "Hours", "Note"]]
+                + [
+                    [
+                        item.get("date", ""),
+                        item.get("status", ""),
+                        item.get("worked_hours", "0"),
+                        item.get("note", ""),
+                    ]
+                    for item in snapshot.get("attendance", [])
+                ],
+                colWidths=[30 * mm, 35 * mm, 25 * mm, 84 * mm],
+                repeatRows=1,
+            ),
+        ]
+        document.build(story)
+        response = HttpResponse(
+            response_buffer.getvalue(),
+            content_type="application/pdf",
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="payroll-{payroll.start_date:%Y-%m}-employee-{employee_id}.pdf"'
+        )
+        return response
 
 
 class FinanceFarm(FinanceAPIView):
@@ -1408,7 +1855,7 @@ class FinancePeriods(FinanceAPIView):
 
 
 class FinanceEmployees(FinanceAPIView):
-    required_roles = (*PURCHASING_ROLES, "HR Manager", "Payroll Officer")
+    required_roles = PAYROLL_MANAGER_ROLES
 
     def get(self, request):
         return Response(
@@ -1421,6 +1868,9 @@ class FinanceEmployees(FinanceAPIView):
                     "email": row.email,
                     "department": row.department.name if row.department_id else "",
                     "basic_salary_ugx": str(row.basic_salary_ugx),
+                    "pay_basis": row.pay_basis,
+                    "daily_rate_ugx": str(row.daily_rate_ugx),
+                    "scheduled_weekdays": row.scheduled_weekdays,
                     "is_active": row.is_active,
                 }
                 for row in FinanceEmployee.objects.select_related("department").all()

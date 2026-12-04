@@ -1970,6 +1970,10 @@ class FinanceEmployee(models.Model):
         SEASONAL = "seasonal", "Seasonal"
         INTERN = "intern", "Intern"
 
+    class PayBasis(models.TextChoices):
+        MONTHLY = "monthly", "Monthly"
+        DAILY = "daily", "Daily"
+
     class PaymentMethod(models.TextChoices):
         BANK = "bank", "Bank"
         MOBILE_MONEY = "mobile_money", "Mobile money"
@@ -2035,6 +2039,18 @@ class FinanceEmployee(models.Model):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    pay_basis = models.CharField(
+        max_length=12,
+        choices=PayBasis.choices,
+        default=PayBasis.MONTHLY,
+    )
+    daily_rate_ugx = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    scheduled_weekdays = models.JSONField(default=list, blank=True)
     payment_method = models.CharField(
         max_length=16,
         choices=PaymentMethod.choices,
@@ -2188,6 +2204,7 @@ class PayrollLine(models.Model):
     paye_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     nssf_ugx = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     net_salary_ugx = models.DecimalField(max_digits=14, decimal_places=2)
+    calculation_snapshot = models.JSONField(default=dict, blank=True)
 
     class Meta:
         constraints = [
@@ -2196,6 +2213,62 @@ class PayrollLine(models.Model):
                 name="unique_employee_payroll_period",
             )
         ]
+
+
+class PayrollAttendance(models.Model):
+    class Status(models.TextChoices):
+        PRESENT = "present", "Present"
+        ABSENT = "absent", "Absent"
+
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="payroll_attendance",
+    )
+    work_date = models.DateField()
+    status = models.CharField(max_length=8, choices=Status.choices)
+    worked_hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    note = models.CharField(max_length=240, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_payroll_attendance",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="updated_payroll_attendance",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["work_date", "employee__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("employee", "work_date"),
+                name="unique_employee_attendance_date",
+            )
+        ]
+
+
+class PayrollAttendanceAudit(models.Model):
+    attendance = models.ForeignKey(
+        PayrollAttendance,
+        on_delete=models.PROTECT,
+        related_name="audit_entries",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="payroll_attendance_audit_entries",
+    )
+    previous_values = models.JSONField(null=True, blank=True)
+    new_values = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
 
 
 class LivestockFinanceAsset(models.Model):

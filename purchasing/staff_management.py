@@ -122,6 +122,9 @@ def _employee_payload(employee, include_sensitive=False):
         "work_location": employee.work_location,
         "employee_category": employee.employee_category,
         "basic_salary_ugx": str(employee.basic_salary_ugx),
+        "pay_basis": employee.pay_basis,
+        "daily_rate_ugx": str(employee.daily_rate_ugx),
+        "scheduled_weekdays": employee.scheduled_weekdays,
         "is_active": employee.is_active,
     }
     if include_sensitive:
@@ -220,6 +223,51 @@ def _employee_values(data, current=None, allow_user_link=False):
     if employment_type not in FinanceEmployee.EmploymentType.values:
         raise ValidationError({"employment_type": "Choose a supported employment type."})
 
+    pay_basis = _text(
+        data,
+        "pay_basis",
+        current.pay_basis if current else (
+            FinanceEmployee.PayBasis.DAILY
+            if employment_type == FinanceEmployee.EmploymentType.CASUAL
+            else FinanceEmployee.PayBasis.MONTHLY
+        ),
+        12,
+    )
+    if pay_basis not in FinanceEmployee.PayBasis.values:
+        raise ValidationError({"pay_basis": "Choose monthly or daily pay."})
+
+    daily_rate_raw = data.get(
+        "daily_rate_ugx",
+        current.daily_rate_ugx if current else "0",
+    )
+    try:
+        daily_rate = Decimal(str(daily_rate_raw))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError({"daily_rate_ugx": "Enter a valid daily rate."})
+    if not daily_rate.is_finite() or daily_rate < 0:
+        raise ValidationError({"daily_rate_ugx": "Daily rate must be zero or greater."})
+    if daily_rate > Decimal("999999999999.99"):
+        raise ValidationError({"daily_rate_ugx": "Daily rate exceeds the supported maximum."})
+
+    weekdays_raw = data.get(
+        "scheduled_weekdays",
+        current.scheduled_weekdays if current else [],
+    )
+    if not isinstance(weekdays_raw, list):
+        raise ValidationError({"scheduled_weekdays": "Choose the employee's scheduled weekdays."})
+    weekdays = []
+    for weekday in weekdays_raw:
+        if isinstance(weekday, bool):
+            raise ValidationError({"scheduled_weekdays": "Weekdays must be numbered 0 through 6."})
+        try:
+            weekday_value = int(weekday)
+        except (TypeError, ValueError):
+            raise ValidationError({"scheduled_weekdays": "Weekdays must be numbered 0 through 6."})
+        if weekday_value < 0 or weekday_value > 6 or weekday_value in weekdays:
+            raise ValidationError({"scheduled_weekdays": "Choose unique weekdays from Monday through Sunday."})
+        weekdays.append(weekday_value)
+    weekdays.sort()
+
     payment_method = _text(
         data,
         "payment_method",
@@ -290,6 +338,9 @@ def _employee_values(data, current=None, allow_user_link=False):
         "work_location": _text(data, "work_location", current.work_location if current else "", 160),
         "employee_category": _text(data, "employee_category", current.employee_category if current else "", 80),
         "basic_salary_ugx": salary,
+        "pay_basis": pay_basis,
+        "daily_rate_ugx": daily_rate,
+        "scheduled_weekdays": weekdays,
         "payment_method": payment_method,
         "bank_name": _text(data, "bank_name", current.bank_name if current else "", 120),
         "bank_account_name": _text(data, "bank_account_name", current.bank_account_name if current else "", 160),
