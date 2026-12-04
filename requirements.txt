@@ -3,7 +3,6 @@ djangorestframework>=3.16,<3.17
 channels>=4.2,<5
 channels-redis>=4.2,<5
 daphne>=4.2,<5
-livekit-api>=1.0,<2
 django-cors-headers>=4.7,<5
 dj-database-url>=2.3,<3
 psycopg[binary]>=3.2,<4

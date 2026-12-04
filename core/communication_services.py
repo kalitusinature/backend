@@ -4,15 +4,11 @@ from datetime import timedelta
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from .models import (
-    StaffCommunicationCall,
-    StaffCommunicationCallEvent,
     StaffCommunicationPresence,
     StaffCommunicationSettings,
     StaffCommunicationSocketTicket,
@@ -23,11 +19,6 @@ from .models import (
 
 SOCKET_TICKET_TTL = timedelta(seconds=60)
 PRESENCE_TTL = timedelta(seconds=75)
-CALL_RING_TTL = timedelta(seconds=45)
-ACTIVE_CALL_STATUSES = (
-    StaffCommunicationCall.Status.RINGING,
-    StaffCommunicationCall.Status.ACCEPTED,
-)
 
 
 def get_communication_settings():
@@ -35,55 +26,11 @@ def get_communication_settings():
     return settings_record
 
 
-def is_livekit_configured():
-    return bool(
-        settings.LIVEKIT_URL
-        and settings.LIVEKIT_API_KEY
-        and settings.LIVEKIT_API_SECRET
-    )
-
-
-def livekit_api_url():
-    if settings.LIVEKIT_URL.startswith("wss://"):
-        return "https://" + settings.LIVEKIT_URL[6:]
-    if settings.LIVEKIT_URL.startswith("ws://"):
-        return "http://" + settings.LIVEKIT_URL[5:]
-    return settings.LIVEKIT_URL
-
-
 def communication_settings_payload(settings_record=None):
     settings_record = settings_record or get_communication_settings()
-    livekit_configured = is_livekit_configured()
     return {
         "messaging_enabled": settings_record.messaging_enabled,
-        "voice_enabled": settings_record.voice_enabled,
-        "voice_available": voice_feature_enabled(settings_record),
-        "livekit_configured": livekit_configured,
-        "livekit_status": (
-            "Not configured"
-            if not livekit_configured
-            else "Connected"
-            if settings_record.livekit_test_succeeded
-            else "Not connected"
-            if settings_record.livekit_tested_at
-            else "Not tested"
-        ),
-        "livekit_tested_at": (
-            settings_record.livekit_tested_at.isoformat()
-            if settings_record.livekit_tested_at
-            else None
-        ),
-        "livekit_url": settings.LIVEKIT_URL,
     }
-
-
-def voice_feature_enabled(settings_record=None):
-    settings_record = settings_record or get_communication_settings()
-    return (
-        settings_record.voice_enabled
-        and settings_record.livekit_test_succeeded
-        and is_livekit_configured()
-    )
 
 
 def active_staff_user(user_id):
@@ -147,17 +94,6 @@ def publish_user_event(user_id, event):
     transaction.on_commit(send)
 
 
-def publish_call_event(call, event_type="call.updated"):
-    publish_user_event(
-        call.caller_id,
-        {"type": event_type, "call": call_payload(call, for_user=call.caller)},
-    )
-    publish_user_event(
-        call.recipient_id,
-        {"type": event_type, "call": call_payload(call, for_user=call.recipient)},
-    )
-
-
 def publish_presence_event(user_id, status):
     def send():
         channel_layer = get_channel_layer()
@@ -174,58 +110,6 @@ def publish_presence_event(user_id, status):
         )
 
     transaction.on_commit(send)
-
-
-def record_call_event(call, event, actor=None, details=None):
-    StaffCommunicationCallEvent.objects.create(
-        call=call,
-        actor=actor,
-        event=event,
-        details=details or {},
-    )
-
-
-def call_payload(call, for_user=None):
-    other_user = (
-        call.recipient if for_user and call.caller_id == for_user.pk else call.caller
-    )
-    return {
-        "id": str(call.pk),
-        "conversation_id": str(call.conversation_id),
-        "caller": user_display_payload(call.caller),
-        "recipient": user_display_payload(call.recipient),
-        "other_user": user_display_payload(other_user),
-        "status": call.status,
-        "created_at": call.created_at.isoformat(),
-        "accepted_at": call.accepted_at.isoformat() if call.accepted_at else None,
-        "ended_at": call.ended_at.isoformat() if call.ended_at else None,
-        "end_reason": call.end_reason,
-    }
-
-
-def expire_ringing_calls(user):
-    cutoff = timezone.now() - CALL_RING_TTL
-    stale_calls = list(
-        StaffCommunicationCall.objects.filter(
-            Q(caller=user) | Q(recipient=user),
-            status=StaffCommunicationCall.Status.RINGING,
-            created_at__lt=cutoff,
-        ).select_related("caller", "recipient", "conversation")
-    )
-    for call in stale_calls:
-        with transaction.atomic():
-            locked_call = StaffCommunicationCall.objects.select_for_update().get(pk=call.pk)
-            if (
-                locked_call.status != StaffCommunicationCall.Status.RINGING
-                or locked_call.created_at >= cutoff
-            ):
-                continue
-            locked_call.status = StaffCommunicationCall.Status.MISSED
-            locked_call.ended_at = timezone.now()
-            locked_call.end_reason = "ring_timeout"
-            locked_call.save(update_fields=("status", "ended_at", "end_reason"))
-            record_call_event(locked_call, "missed", details={"reason": "ring_timeout"})
-            publish_call_event(locked_call)
 
 
 def create_socket_ticket(user):

@@ -145,9 +145,6 @@ elif DEBUG:
 else:
     raise ImproperlyConfigured("REDIS_URL must be set when DEBUG is false.")
 
-LIVEKIT_URL = os.environ.get("LIVEKIT_URL", "").strip().rstrip("/")
-LIVEKIT_API_KEY = os.environ.get("LIVEKIT_API_KEY", "").strip()
-LIVEKIT_API_SECRET = os.environ.get("LIVEKIT_API_SECRET", "").strip()
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get(

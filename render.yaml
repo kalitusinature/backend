@@ -27,12 +27,6 @@ services:
           property: connectionString
       - key: REDIS_URL
         sync: false
-      - key: LIVEKIT_URL
-        sync: false
-      - key: LIVEKIT_API_KEY
-        sync: false
-      - key: LIVEKIT_API_SECRET
-        sync: false
       - key: CLOUDINARY_NAME
         sync: false
       - key: CLOUDINARY_KEY

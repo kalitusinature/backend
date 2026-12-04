@@ -9,12 +9,8 @@ from .chat_api_views import (
     StaffChatUnreadCount,
 )
 from .communication_views import (
-    StaffCommunicationCallAction,
-    StaffCommunicationCallToken,
-    StaffCommunicationCalls,
     StaffCommunicationConversations,
     StaffCommunicationDirectory,
-    StaffCommunicationLiveKitTest,
     StaffCommunicationMessages,
     StaffCommunicationPreferencesView,
     StaffCommunicationPresenceView,
@@ -96,11 +92,6 @@ urlpatterns = [
         name="staff_communication_settings",
     ),
     path(
-        "staff/communications/settings/test-livekit/",
-        StaffCommunicationLiveKitTest.as_view(),
-        name="staff_communication_test_livekit",
-    ),
-    path(
         "staff/communications/socket-ticket/",
         StaffCommunicationSocketTicketView.as_view(),
         name="staff_communication_socket_ticket",
@@ -139,21 +130,6 @@ urlpatterns = [
         "staff/communications/preferences/",
         StaffCommunicationPreferencesView.as_view(),
         name="staff_communication_preferences",
-    ),
-    path(
-        "staff/communications/calls/",
-        StaffCommunicationCalls.as_view(),
-        name="staff_communication_calls",
-    ),
-    path(
-        "staff/communications/calls/<uuid:call_id>/action/",
-        StaffCommunicationCallAction.as_view(),
-        name="staff_communication_call_action",
-    ),
-    path(
-        "staff/communications/calls/<uuid:call_id>/token/",
-        StaffCommunicationCallToken.as_view(),
-        name="staff_communication_call_token",
     ),
     path("auth/token/", StaffLogin.as_view(), name="staff_api_login"),
     path("auth/logout/", StaffLogout.as_view(), name="staff_api_logout"),
