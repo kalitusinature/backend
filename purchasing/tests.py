@@ -16,6 +16,7 @@ from rest_framework.test import APIClient
 
 from core.models import (
     Category,
+    Lodge,
     Order,
     OrderItem,
     Payment,
@@ -996,6 +997,197 @@ class InventoryReportCentreApiTests(TestCase):
             self.assertIn("summary", response.data)
 
 
+class StaffPOSApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="pos-cashier",
+            password="pos-cashier-password",
+            is_staff=True,
+        )
+        self.user.groups.add(Group.objects.get(name="Cashier"))
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
+        )
+        self.category = Category.objects.create(name="POS Menu")
+        self.product = Product.objects.create(
+            name="POS Tea",
+            category=self.category,
+            price_ugx=3000,
+            track_stock=True,
+            stock_deduction_stage="confirmed",
+        )
+        self.item = PurchasingItem.objects.create(
+            name="POS Tea Stock",
+            sku="POS-TEA-STOCK",
+            linked_menu_product=self.product,
+            unit_of_measure="each",
+            average_unit_cost_ugx=Decimal("500"),
+        )
+        self.location = InventoryLocation.objects.create(
+            name="Main Store",
+            code="MAIN",
+        )
+        post_inventory_movement(
+            item=self.item,
+            location=self.location,
+            movement_type=InventoryStockMovement.MovementType.OPENING,
+            quantity_in=Decimal("10"),
+            unit_cost_ugx=Decimal("500"),
+            actor=self.user,
+            source_type="test",
+            source_id="pos-opening",
+        )
+
+    def test_cashier_can_checkout_products_and_post_stock_movement(self):
+        catalog = self.client.get("/api/v1/staff/pos/catalog/")
+        self.assertEqual(catalog.status_code, 200, catalog.data)
+        self.assertEqual(catalog.data["products"][0]["id"], self.product.pk)
+        self.assertEqual(
+            self.client.get("/api/v1/staff/reservations/").status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/v1/staff/lodges/").status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/v1/staff/lodges/", {}, format="json").status_code,
+            403,
+        )
+
+        response = self.client.post(
+            "/api/v1/staff/pos/checkout/",
+            {
+                "guest_name": "Walk-in guest",
+                "payment_method": "mobile_money",
+                "transaction_reference": "MOMO-POS-001",
+                "items": [{"product": self.product.slug, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["order"]["status"], Order.Status.COMPLETED)
+        self.assertEqual(
+            response.data["order"]["payment_status"], Order.PaymentStatus.PAID
+        )
+        self.assertEqual(response.data["order"]["total_ugx"], 6000)
+        self.assertEqual(response.data["payment"]["method"], "mobile_money")
+        self.assertEqual(
+            response.data["payment"]["transaction_reference"], "MOMO-POS-001"
+        )
+        movement = InventoryStockMovement.objects.get(
+            source_type="order",
+            source_id=str(response.data["order"]["id"]),
+            movement_type=InventoryStockMovement.MovementType.SALES,
+        )
+        self.assertEqual(movement.quantity_out, Decimal("2"))
+        balance = InventoryStockBalance.objects.get(
+            item=self.item,
+            location=self.location,
+        )
+        self.assertEqual(balance.quantity_on_hand, Decimal("8"))
+
+    def test_cashier_can_manage_reservations_and_download_payment_receipts(self):
+        lodge = Lodge.objects.create(name="POS Test Lodge")
+        check_in = date.today() + timedelta(days=1)
+        reservation_response = self.client.post(
+            "/api/v1/staff/reservations/",
+            {
+                "lodge": lodge.pk,
+                "guest_name": "Counter guest",
+                "phone": "256700000001",
+                "check_in": check_in.isoformat(),
+                "check_out": (check_in + timedelta(days=1)).isoformat(),
+                "adults": 1,
+                "children": 0,
+                "total_due_ugx": 50000,
+            },
+            format="json",
+        )
+        self.assertEqual(
+            reservation_response.status_code,
+            201,
+            reservation_response.data,
+        )
+        reservation_id = reservation_response.data["id"]
+
+        payment_response = self.client.post(
+            "/api/v1/staff/payments/",
+            {
+                "reservation_id": reservation_id,
+                "amount_ugx": 50000,
+                "method": "cash",
+                "transaction_reference": "POS-RESERVATION-CASH-001",
+            },
+            format="json",
+        )
+        self.assertEqual(payment_response.status_code, 201, payment_response.data)
+        receipt_download = self.client.get(
+            f"/api/v1/staff/payment-receipts/{payment_response.data['id']}/download/"
+        )
+        self.assertEqual(receipt_download.status_code, 200)
+        self.assertEqual(receipt_download["Content-Type"], "application/pdf")
+
+    def test_pos_access_is_required_and_checkout_rolls_back_on_stock_failure(self):
+        other_user = get_user_model().objects.create_user(
+            username="unassigned-pos-staff",
+            password="unassigned-pos-password",
+            is_staff=True,
+        )
+        other_client = APIClient()
+        other_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=other_user).key}"
+        )
+        self.assertEqual(
+            other_client.get("/api/v1/staff/pos/catalog/").status_code,
+            403,
+        )
+        self.assertEqual(other_client.get("/api/v1/staff/products/").status_code, 403)
+
+        invalid_payment = self.client.post(
+            "/api/v1/staff/payments/",
+            {
+                "reservation_id": 1,
+                "amount_ugx": 1000,
+                "method": "bank_transfer",
+                "transaction_reference": "BANK-POS-001",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_payment.status_code, 400, invalid_payment.data)
+        self.assertIn("method", invalid_payment.data)
+
+        response = self.client.post(
+            "/api/v1/staff/pos/checkout/",
+            {
+                "payment_method": "cash",
+                "items": [{"product": self.product.slug, "quantity": 99}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Order.objects.filter(location="Counter").exists())
+        self.assertFalse(Payment.objects.filter(order__location="Counter").exists())
+
+    def test_tracked_products_must_be_linked_to_inventory_before_sale(self):
+        unlinked = Product.objects.create(
+            name="Unlinked POS Product",
+            category=self.category,
+            price_ugx=2000,
+            track_stock=True,
+        )
+        response = self.client.post(
+            "/api/v1/staff/pos/checkout/",
+            {
+                "payment_method": "cash",
+                "items": [{"product": unlinked.slug, "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("inventory", response.data)
+        self.assertFalse(Order.objects.filter(location="Counter").exists())
+
+
 class InventoryRecipeManagementApiTests(TestCase):
     def setUp(self):
         user_model = get_user_model()
@@ -1004,7 +1196,12 @@ class InventoryRecipeManagementApiTests(TestCase):
             password="recipe-manager-password",
             is_staff=True,
         )
-        self.user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        purchasing_manager = Group.objects.get(name="Purchasing Manager")
+        self.user.groups.add(purchasing_manager)
+        StaffRolePageGrant.objects.get_or_create(
+            group=purchasing_manager,
+            page_id="orders",
+        )
         self.client = APIClient()
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"

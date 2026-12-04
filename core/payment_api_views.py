@@ -6,6 +6,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
+from core.page_access import user_has_page_access
 from rest_framework import generics, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
@@ -137,6 +138,19 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
         serializer = StaffPaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        if (
+            user_has_page_access(request.user, ("pos",))
+            and not user_has_page_access(request.user, ("payment-receipts",))
+            and data["method"]
+            not in (
+                Payment.Method.CASH,
+                Payment.Method.CARD_AT_COUNTER,
+                Payment.Method.MOBILE_MONEY,
+            )
+        ):
+            raise ValidationError(
+                {"method": "POS accepts cash, card, or mobile-money payments."}
+            )
         transaction_reference = data["transaction_reference"]
         try:
             with transaction.atomic():

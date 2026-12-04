@@ -4,6 +4,7 @@ from .models import StaffProfile, StaffRolePageGrant
 PAGE_ACCESS_OPTIONS = (
     {"id": "dashboard", "label": "Dashboard"},
     {"id": "orders", "label": "Orders"},
+    {"id": "pos", "label": "Point of Sale"},
     {"id": "chats", "label": "Customer chat"},
     {"id": "support-tickets", "label": "Support tickets"},
     {"id": "messages-calls", "label": "Messages"},
@@ -25,6 +26,7 @@ PAGE_ACCESS_OPTIONS = (
 PAGE_ACCESS_IDS = frozenset(option["id"] for option in PAGE_ACCESS_OPTIONS)
 
 PAGE_ACCESS_ROUTES = (
+    ("/api/v1/staff/pos/", ("pos",)),
     ("/api/v1/staff/dashboard/", ("dashboard",)),
     ("/api/v1/staff/orders/", ("orders",)),
     ("/api/v1/staff/chats/", ("chats",)),
@@ -34,8 +36,8 @@ PAGE_ACCESS_ROUTES = (
     ("/api/v1/staff/categories/", ("products",)),
     ("/api/v1/staff/lodges/", ("lodges",)),
     ("/api/v1/staff/lodge-blockouts/", ("lodges",)),
-    ("/api/v1/staff/reservations/", ("reservations",)),
-    ("/api/v1/staff/payments/", ("payment-receipts",)),
+    ("/api/v1/staff/reservations/", ("reservations", "pos")),
+    ("/api/v1/staff/payments/", ("payment-receipts", "pos")),
     ("/api/v1/staff/payment-receipts/", ("payment-receipts",)),
     ("/api/v1/staff/invoices/", ("invoices",)),
     ("/api/v1/staff/settings/audit/", ("settings",)),
@@ -74,6 +76,17 @@ PAGE_ACCESS_ROUTES = (
 
 def page_access_for_request(request):
     path = request.path_info
+    if path.startswith("/api/v1/staff/lodges/"):
+        if request.method in {"GET", "HEAD", "OPTIONS"}:
+            return ("lodges", "pos")
+        return ("lodges",)
+    if path.startswith("/api/v1/staff/reservations/") and request.method == "DELETE":
+        return ("reservations",)
+    if (
+        path.startswith("/api/v1/staff/payment-receipts/")
+        and path.endswith("/download/")
+    ):
+        return ("payment-receipts", "pos")
     for prefix, pages in PAGE_ACCESS_ROUTES:
         if path.startswith(prefix):
             if prefix == "/api/v1/staff/settings/" and request.method in {

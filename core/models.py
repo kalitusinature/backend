@@ -242,6 +242,7 @@ class Order(models.Model):
     class PaymentMethod(models.TextChoices):
         CASH = "cash", "Cash at resort"
         CARD_AT_COUNTER = "card_at_counter", "Card at counter"
+        MOBILE_MONEY = "mobile_money", "Mobile money"
 
     class PaymentStatus(models.TextChoices):
         UNPAID = "unpaid", "Unpaid"

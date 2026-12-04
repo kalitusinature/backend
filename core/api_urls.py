@@ -79,6 +79,7 @@ from .payment_api_views import (
     StaffPaymentReceiptList,
     StaffPaymentReceiptResend,
 )
+from .pos_api_views import StaffPOSCatalog, StaffPOSCheckout
 from .support_api_views import StaffSupportTicketList, SupportTicketCreate
 from .review_api_views import (
     LodgeReviewListCreate,
@@ -319,6 +320,8 @@ urlpatterns = [
         name="staff_api_payment_receipt_resend",
     ),
     path("staff/dashboard/", StaffDashboard.as_view(), name="staff_api_dashboard"),
+    path("staff/pos/catalog/", StaffPOSCatalog.as_view(), name="staff_api_pos_catalog"),
+    path("staff/pos/checkout/", StaffPOSCheckout.as_view(), name="staff_api_pos_checkout"),
     path(
         "staff/chats/unread/",
         StaffChatUnreadCount.as_view(),
