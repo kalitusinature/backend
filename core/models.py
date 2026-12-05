@@ -1161,3 +1161,25 @@ class StaffPushSubscription(models.Model):
 
     def __str__(self):
         return f"Push subscription for {self.user.get_username()}"
+
+
+class StaffReservationRead(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="reservation_reads",
+    )
+    reservation = models.ForeignKey(
+        LodgeReservation,
+        on_delete=models.CASCADE,
+        related_name="staff_reads",
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "reservation"),
+                name="unique_staff_reservation_read",
+            ),
+        ]

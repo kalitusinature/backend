@@ -9,7 +9,7 @@ from .models import LodgeReservation, Order, StaffPushSubscription
 logger = logging.getLogger(__name__)
 
 
-def notify_users(user_ids, title, body, tag, page):
+def notify_users(user_ids, title, body, tag, page, reservation_reference=None):
     user_ids = list(user_ids)
     if not user_ids:
         return
@@ -29,15 +29,16 @@ def notify_users(user_ids, title, body, tag, page):
         logger.warning("Web Push is not configured; no staff push was sent.")
         return
 
-    payload = json.dumps(
-        {
-            "title": title,
-            "body": body,
-            "tag": tag,
-            "page": page,
-            "url": "/",
-        }
-    )
+    payload_data = {
+        "title": title,
+        "body": body,
+        "tag": tag,
+        "page": page,
+        "url": "/",
+    }
+    if reservation_reference:
+        payload_data["reservation_reference"] = reservation_reference
+    payload = json.dumps(payload_data)
     for subscription in subscriptions.iterator():
         try:
             webpush(
@@ -73,12 +74,19 @@ def notify_users(user_ids, title, body, tag, page):
                 )
 
 
-def _send_to_staff(title, body, tag, page):
+def _send_to_staff(title, body, tag, page, reservation_reference=None):
     user_ids = StaffPushSubscription.objects.filter(
         user__is_active=True,
         user__is_staff=True,
     ).values_list("user_id", flat=True).distinct()
-    notify_users(user_ids, title, body, tag, page)
+    notify_users(
+        user_ids,
+        title,
+        body,
+        tag,
+        page,
+        reservation_reference=reservation_reference,
+    )
 
 
 def notify_new_order(order):
@@ -98,4 +106,5 @@ def notify_new_reservation(reservation):
         f"Reservation {reservation.reference} is awaiting review.",
         f"reservation-{reservation.pk}",
         "reservations",
+        reservation_reference=reservation.reference,
     )

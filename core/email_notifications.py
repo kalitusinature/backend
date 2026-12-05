@@ -575,7 +575,7 @@ def _review_rating_links_html(rating_urls: dict[int, str]) -> str:
         f'href="{escape(rating_urls[rating], quote=True)}" '
         f'aria-label="Rate {rating} out of 5 stars" '
         'style="display:inline-block;width:44px;height:44px;line-height:44px;'
-        'text-align:center;color:#a57516;font-size:30px;text-decoration:none;">'
+        'text-align:center;color:#f36b21;font-size:30px;text-decoration:none;">'
         "★</a>"
         for rating in range(1, 6)
     )

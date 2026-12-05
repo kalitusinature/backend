@@ -9,7 +9,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.db.models.functions import TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
@@ -43,6 +43,7 @@ from .models import (
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
+    StaffReservationRead,
     StaffRolePageGrant,
     SystemSettingsAuditLog,
 )
@@ -1310,6 +1311,49 @@ class StaffReservationList(StaffApiMixin, generics.ListCreateAPIView):
                 lambda: notify_staff_new_reservation(reservation),
                 robust=True,
             )
+
+
+class StaffReservationUnreadCount(StaffApiMixin, APIView):
+    def get(self, request):
+        reads = StaffReservationRead.objects.filter(
+            user=request.user,
+            reservation_id=OuterRef("pk"),
+        )
+        count = (
+            LodgeReservation.objects.filter(
+                status=LodgeReservation.Status.PENDING,
+            )
+            .annotate(is_read=Exists(reads))
+            .filter(is_read=False)
+            .count()
+        )
+        return Response({"count": count})
+
+
+class StaffReservationMarkRead(StaffApiMixin, APIView):
+    def post(self, request):
+        unread_ids = list(
+            LodgeReservation.objects.filter(
+                status=LodgeReservation.Status.PENDING,
+            )
+            .exclude(
+                pk__in=StaffReservationRead.objects.filter(
+                    user=request.user,
+                ).values("reservation_id")
+            )
+            .values_list("pk", flat=True)
+        )
+        StaffReservationRead.objects.bulk_create(
+            [
+                StaffReservationRead(
+                    user=request.user,
+                    reservation_id=reservation_id,
+                )
+                for reservation_id in unread_ids
+            ],
+            ignore_conflicts=True,
+        )
+        return Response({"marked_read": len(unread_ids)})
 
 
 class StaffReservationCalendar(StaffApiMixin, APIView):

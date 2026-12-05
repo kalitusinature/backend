@@ -63,6 +63,8 @@ from .staff_api_views import (
     StaffProductListCreate,
     StaffReservationList,
     StaffReservationCalendar,
+    StaffReservationUnreadCount,
+    StaffReservationMarkRead,
     StaffReservationUpdate,
     StaffSalesDocumentListCreate,
     StaffPushSubscriptionView,
@@ -405,6 +407,16 @@ urlpatterns = [
         "staff/reservations/",
         StaffReservationList.as_view(),
         name="staff_api_reservations",
+    ),
+    path(
+        "staff/reservations/unread/",
+        StaffReservationUnreadCount.as_view(),
+        name="staff_api_reservation_unread",
+    ),
+    path(
+        "staff/reservations/mark-read/",
+        StaffReservationMarkRead.as_view(),
+        name="staff_api_reservation_mark_read",
     ),
     path(
         "staff/reservations/calendar/",

@@ -41,6 +41,7 @@ from .models import (
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
+    StaffReservationRead,
     StaffRolePageGrant,
     SupportTicket,
     SystemSettingsAuditLog,
@@ -53,7 +54,7 @@ from .email_notifications import (
     send_staff_password_reset_email,
 )
 from .payment_receipts import create_payment_receipt
-from .push_notifications import notify_new_order
+from .push_notifications import notify_new_order, notify_new_reservation
 from .review_tokens import lodge_review_token, product_review_token
 from purchasing.models import (
     FinanceEmployee,
@@ -2862,6 +2863,101 @@ class StaffApiTests(TestCase):
         self.assertEqual(trend[older_date.isoformat()]["orders"], 0)
         self.assertEqual(trend[older_date.isoformat()]["reservations"], 1)
         self.assertNotIn(outside_range_date.isoformat(), trend)
+
+    def test_reservation_unread_count_is_per_staff_and_clears_when_marked_read(self):
+        today = timezone.localdate()
+        LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Unread Reservation",
+            phone="+256700000099",
+            check_in=today + timedelta(days=1),
+            check_out=today + timedelta(days=2),
+        )
+        self.login_as_staff()
+
+        unread = self.client.get("/api/v1/staff/reservations/unread/")
+        marked = self.client.post(
+            "/api/v1/staff/reservations/mark-read/",
+            {},
+            format="json",
+        )
+        cleared = self.client.get("/api/v1/staff/reservations/unread/")
+
+        self.assertEqual(unread.status_code, 200)
+        self.assertEqual(unread.data["count"], 1)
+        self.assertEqual(marked.status_code, 200)
+        self.assertEqual(marked.data["marked_read"], 1)
+        self.assertEqual(cleared.data["count"], 0)
+        self.assertEqual(StaffReservationRead.objects.count(), 1)
+
+        LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="New Unread Reservation",
+            phone="+256700000098",
+            check_in=today + timedelta(days=3),
+            check_out=today + timedelta(days=4),
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/staff/reservations/unread/").data["count"],
+            1,
+        )
+
+        second_staff = get_user_model().objects.create_user(
+            username="second-reservation-staff",
+            password="staff-password",
+            is_staff=True,
+        )
+        second_staff.groups.add(Group.objects.get(name="Admin"))
+        other_client = APIClient()
+        other_client.force_authenticate(second_staff)
+        self.assertEqual(
+            other_client.get("/api/v1/staff/reservations/unread/").data["count"],
+            2,
+        )
+
+    def test_staff_without_reservation_access_cannot_mark_reservations_read(self):
+        unassigned = get_user_model().objects.create_user(
+            username="unassigned-reservation-staff",
+            password="staff-password",
+            is_staff=True,
+        )
+        self.client.force_authenticate(unassigned)
+
+        response = self.client.post(
+            "/api/v1/staff/reservations/mark-read/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(
+        VAPID_PUBLIC_KEY="public-key",
+        VAPID_PRIVATE_KEY="private-key",
+        VAPID_SUBJECT="mailto:admin@example.com",
+    )
+    @patch("core.push_notifications.webpush")
+    def test_reservation_push_targets_the_reservation_reference(self, webpush_mock):
+        today = timezone.localdate()
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Push Reservation",
+            phone="+256700000097",
+            check_in=today + timedelta(days=1),
+            check_out=today + timedelta(days=2),
+        )
+        StaffPushSubscription.objects.create(
+            user=self.staff,
+            endpoint="https://push.example.com/subscription",
+            p256dh="test-p256dh",
+            auth="test-auth",
+        )
+
+        notify_new_reservation(reservation)
+
+        payload = json.loads(webpush_mock.call_args.kwargs["data"])
+        self.assertEqual(payload["page"], "reservations")
+        self.assertEqual(payload["reservation_reference"], reservation.reference)
 
     def test_staff_can_read_reply_and_clear_unread_customer_chat(self):
         conversation = ChatConversation.objects.create(
