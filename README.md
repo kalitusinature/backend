@@ -65,11 +65,14 @@ All endpoints are under `/api/v1/`. JSON is expected for POST requests.
 - `GET /api/v1/categories/`
 - `GET /api/v1/products/`
 - `GET /api/v1/products/?category=drinks`
+- `GET /api/v1/odoo/menu/` returns a full Odoo menu snapshot with visible category hierarchy, multi-category product assignments, product data, and availability.
 - `GET /api/v1/lodges/`
 - `GET /api/v1/lodges/?check_in=2027-01-10&check_out=2027-01-12&guests=2` returns stays that satisfy capacity, booking limits, check-in days, blockouts, and confirmed/in-house reservations.
 - `GET /api/v1/lodges/<slug>/availability/?month=2027-01&nights=2&guests=2` returns available, booked, and unavailable check-in dates. Add `check_in=2027-01-10` to receive available, booked, and unavailable check-out dates for that arrival.
 
-Only active categories, available products, and active lodges are public.
+The standard menu endpoints return visible categories and available products. The Odoo snapshot also includes unavailable products with `is_available: false`, so Odoo can hide or disable them without losing product/category updates. Category rows include `parent_id` and `path`; product rows include their visible `categories` and `category_ids`. Product `is_available` reflects the product's sale/availability settings and tracked stock, while `stock_status` indicates `in_stock`, `out_of_stock`, `untracked`, or a reason the item is not currently sellable. The feed exposes no stock quantities. Directly tracked products use the Main store balance; recipe products with automatic availability use their current ingredient balances. Fetch the snapshot again to receive current menu and stock state.
+
+Only visible categories, available products, and active lodges are returned by the standard endpoints.
 
 ### Submit an order
 
@@ -94,7 +97,7 @@ Only active categories, available products, and active lodges are public.
 
 Successful response (`201`) contains the order number, status, server-calculated UGX total, and creation time.
 
-The Odoo menu and product pages load categories and available products from this API. Checkout posts orders to Render; the server validates product slugs and calculates prices from its catalog. New orders are stored in Render's database and appear in the GitHub Pages admin portal's Orders view, which refreshes every 30 seconds.
+The Odoo menu and product pages can load the category tree and current product availability from the Odoo snapshot endpoint. Checkout posts orders to Render; the server validates product slugs and calculates prices from its catalog. New orders are stored in Render's database and appear in the GitHub Pages admin portal's Orders view, which refreshes every 30 seconds.
 
 Customers who provide an email receive an order thank-you email and status updates. The operations inbox receives an alert for new orders and status changes. Order tracking expires two days after placement; verified payment receipts remain available through the customer receipt lookup.
 

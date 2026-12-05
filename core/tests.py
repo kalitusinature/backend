@@ -58,9 +58,12 @@ from .review_tokens import lodge_review_token, product_review_token
 from purchasing.models import (
     FinanceEmployee,
     InventoryLocation,
+    InventoryStockBalance,
     InventoryStockMovement,
     JournalEntry,
     PurchasingItem,
+    Recipe,
+    RecipeIngredient,
     StockDeduction,
 )
 
@@ -156,6 +159,96 @@ class PublicOrderingApiTests(TestCase):
             set(product_response.data[0]["category_ids"]),
             {self.category.pk, child.pk, other.pk},
         )
+
+    def test_odoo_menu_feed_includes_hierarchy_and_live_stock_availability(self):
+        child = Category.objects.create(
+            name="Grilled burgers",
+            parent=self.category,
+        )
+        self.product.categories.add(child)
+        self.product.track_stock = True
+        self.product.save(update_fields=("track_stock",))
+        main_location, _ = InventoryLocation.objects.get_or_create(
+            code="MAIN",
+            defaults={"name": "Main store"},
+        )
+        item = PurchasingItem.objects.create(
+            name="Burger stock",
+            linked_menu_product=self.product,
+            quantity_on_hand=4,
+        )
+        balance = InventoryStockBalance.objects.create(
+            item=item,
+            location=main_location,
+            quantity_on_hand=4,
+        )
+
+        response = self.client.get("/api/v1/odoo/menu/")
+
+        self.assertEqual(response.status_code, 200)
+        category = next(
+            row for row in response.data["categories"] if row["id"] == child.pk
+        )
+        self.assertEqual(category["parent_id"], self.category.pk)
+        product = next(
+            row for row in response.data["products"] if row["id"] == self.product.pk
+        )
+        self.assertTrue(product["is_available"])
+        self.assertEqual(product["stock_status"], "in_stock")
+        self.assertEqual(product["category_ids"], [self.category.pk, child.pk])
+
+        balance.quantity_on_hand = 0
+        balance.save(update_fields=("quantity_on_hand",))
+        response = self.client.get("/api/v1/odoo/menu/")
+        product = next(
+            row for row in response.data["products"] if row["id"] == self.product.pk
+        )
+        self.assertFalse(product["is_available"])
+        self.assertEqual(product["stock_status"], "out_of_stock")
+
+    def test_odoo_menu_feed_calculates_recipe_availability_from_current_stock(self):
+        self.product.recipe_enabled = True
+        self.product.save(update_fields=("recipe_enabled",))
+        main_location, _ = InventoryLocation.objects.get_or_create(
+            code="MAIN",
+            defaults={"name": "Main store"},
+        )
+        item = PurchasingItem.objects.create(
+            name="Recipe ingredient",
+            unit_of_measure="each",
+            quantity_on_hand=0,
+        )
+        balance = InventoryStockBalance.objects.create(
+            item=item,
+            location=main_location,
+            quantity_on_hand=0,
+        )
+        recipe = Recipe.objects.create(
+            product=self.product,
+            auto_unavailable_when_insufficient=True,
+        )
+        RecipeIngredient.objects.create(
+            recipe=recipe,
+            item=item,
+            quantity=1,
+            unit_of_measure="each",
+        )
+
+        response = self.client.get("/api/v1/odoo/menu/")
+        product = next(
+            row for row in response.data["products"] if row["id"] == self.product.pk
+        )
+        self.assertFalse(product["is_available"])
+        self.assertEqual(product["stock_status"], "out_of_stock")
+
+        balance.quantity_on_hand = 1
+        balance.save(update_fields=("quantity_on_hand",))
+        response = self.client.get("/api/v1/odoo/menu/")
+        product = next(
+            row for row in response.data["products"] if row["id"] == self.product.pk
+        )
+        self.assertTrue(product["is_available"])
+        self.assertEqual(product["stock_status"], "in_stock")
 
     def test_backend_reservation_page_renders_with_lodge_preselection_support(self):
         response = self.client.get(

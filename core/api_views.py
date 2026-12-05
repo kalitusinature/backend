@@ -2,6 +2,7 @@ import hashlib
 import secrets
 from calendar import monthrange
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
@@ -273,6 +274,143 @@ class ProductList(generics.ListAPIView):
         if featured == "true":
             queryset = queryset.filter(is_featured=True)
         return queryset
+
+
+class OdooMenuFeed(APIView):
+    permission_classes = (AllowAny,)
+
+    def get(self, request, *args, **kwargs):
+        from purchasing.models import (
+            InventoryLocation,
+            InventoryStockBalance,
+            PurchasingItem,
+            Recipe,
+            RecipeIngredient,
+        )
+
+        visible_categories = CategoryList.queryset.all()
+        main_location_id = InventoryLocation.objects.filter(
+            code="MAIN", is_active=True
+        ).values_list("id", flat=True).first()
+        stock_balances = InventoryStockBalance.objects.all()
+        if main_location_id:
+            stock_balances = stock_balances.filter(location_id=main_location_id)
+        stock_items = PurchasingItem.objects.filter(is_active=True).prefetch_related(
+            Prefetch("inventory_balances", queryset=stock_balances)
+        )
+        recipe_ingredients = RecipeIngredient.objects.select_related(
+            "item"
+        ).prefetch_related(
+            Prefetch("item__inventory_balances", queryset=stock_balances)
+        )
+        recipes = Recipe.objects.filter(is_active=True).prefetch_related(
+            Prefetch("ingredients", queryset=recipe_ingredients)
+        )
+        products = list(
+            Product.objects.filter(categories__in=visible_categories)
+            .select_related("category")
+            .prefetch_related(
+                Prefetch("categories", queryset=visible_categories),
+                Prefetch("purchasing_items", queryset=stock_items),
+                Prefetch("inventory_recipe", queryset=recipes),
+            )
+            .annotate(
+                review_count=Count("reviews", distinct=True),
+                average_rating=Avg("reviews__rating"),
+            )
+            .distinct()
+            .order_by("sort_order", "name", "id")
+        )
+        category_rows = CategorySerializer(visible_categories, many=True).data
+        for category, row in zip(visible_categories, category_rows):
+            row["parent_id"] = category.parent_id
+            row["updated_at"] = category.updated_at
+
+        product_rows = []
+        serialized_products = ProductSerializer(products, many=True).data
+        for product, serialized in zip(products, serialized_products):
+            is_available, stock_status = self._availability(
+                product, main_location_id
+            )
+            row = dict(serialized)
+            row.update(
+                {
+                    "is_available": is_available,
+                    "stock_status": stock_status,
+                    "updated_at": product.updated_at,
+                }
+            )
+            product_rows.append(row)
+
+        return Response(
+            {
+                "generated_at": timezone.now(),
+                "categories": category_rows,
+                "products": product_rows,
+            }
+        )
+
+    def _availability(self, product, main_location_id):
+        if not product.is_available:
+            return False, "disabled"
+        if not product.allow_sales:
+            return False, "not_for_sale"
+        if product.recipe_enabled:
+            from purchasing.services import recipe_quantity_in_item_units
+
+            recipe = getattr(product, "inventory_recipe", None)
+            if recipe is None:
+                return False, "recipe_missing"
+            if not recipe.auto_unavailable_when_insufficient:
+                return True, "recipe_managed"
+
+            ingredients = list(recipe.ingredients.all())
+            if not ingredients:
+                return False, "recipe_unconfigured"
+            for ingredient in ingredients:
+                required = (
+                    recipe_quantity_in_item_units(
+                        ingredient.quantity,
+                        ingredient.unit_of_measure,
+                        ingredient.item.unit_of_measure,
+                    )
+                    / recipe.serving_size
+                    * (Decimal("1") + recipe.wastage_percent / Decimal("100"))
+                    * (
+                        Decimal("1")
+                        + ingredient.wastage_percent / Decimal("100")
+                    )
+                )
+                if self._item_quantity(ingredient.item, main_location_id) < required:
+                    return False, "out_of_stock"
+            return True, "in_stock"
+        if not product.track_stock:
+            return True, "untracked"
+
+        stock_items = list(product.purchasing_items.all())
+        if not stock_items:
+            return False, "stock_unlinked"
+
+        has_stock = any(
+            self._item_quantity(item, main_location_id) > 0 for item in stock_items
+        )
+
+        return has_stock, "in_stock" if has_stock else "out_of_stock"
+
+    @staticmethod
+    def _item_quantity(item, main_location_id):
+        if main_location_id:
+            balance = next(
+                (
+                    row
+                    for row in item.inventory_balances.all()
+                    if row.location_id == main_location_id
+                ),
+                None,
+            )
+            if balance:
+                return balance.quantity_on_hand
+        return item.quantity_on_hand
 
 
 class LodgeList(generics.ListAPIView):
