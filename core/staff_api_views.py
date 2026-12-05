@@ -1115,13 +1115,19 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def perform_destroy(self, instance):
+        active_orders = OrderItem.objects.filter(
+            product=instance,
+            order__status__in=(
+                Order.Status.NEW,
+                Order.Status.ACCEPTED,
+                Order.Status.PREPARING,
+                Order.Status.READY,
+                Order.Status.PARTIALLY_DELIVERED,
+            ),
+        )
         linked_records = (
             (GuestCartItem.objects.filter(product=instance), "active guest carts"),
-            (OrderItem.objects.filter(product=instance), "historical orders"),
-            (
-                SalesDocumentLine.objects.filter(product=instance),
-                "saved invoices or receipts",
-            ),
+            (active_orders, "active orders"),
             (CustomerReview.objects.filter(product=instance), "customer reviews"),
         )
         linked = [label for queryset, label in linked_records if queryset.exists()]
@@ -1130,8 +1136,7 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
                 {
                     "detail": (
                         f"Cannot delete this menu item while it is linked to "
-                        f"{', '.join(linked)}. Hide it instead or remove those "
-                        "references first."
+                        f"{', '.join(linked)}. Remove those references first."
                     )
                 }
             )

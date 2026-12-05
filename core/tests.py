@@ -2599,14 +2599,15 @@ class StaffApiTests(TestCase):
             created_product.categories.filter(pk=disposable_parent.pk).exists()
         )
 
-    def test_staff_cannot_delete_menu_item_referenced_by_order_or_invoice(self):
+    def test_staff_can_delete_menu_item_linked_to_historical_order_and_invoice(self):
         order = Order.objects.create(
             guest_name="Guest",
             phone="+256700000001",
             order_type=Order.OrderType.DINE_IN,
             location="Table 1",
+            status=Order.Status.COMPLETED,
         )
-        OrderItem.objects.create(
+        order_item = OrderItem.objects.create(
             order=order,
             product=self.product,
             product_name=self.product.name,
@@ -2620,7 +2621,7 @@ class StaffApiTests(TestCase):
             payment_method=Payment.Method.CASH,
             total_ugx=self.product.price_ugx,
         )
-        SalesDocumentLine.objects.create(
+        document_line = SalesDocumentLine.objects.create(
             document=document,
             product=self.product,
             description=self.product.name,
@@ -2634,10 +2635,45 @@ class StaffApiTests(TestCase):
             f"/api/v1/staff/products/{self.product.pk}/"
         )
 
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(Product.objects.filter(pk=self.product.pk).exists())
+        order_item.refresh_from_db()
+        document_line.refresh_from_db()
+        self.assertIsNone(order_item.product_id)
+        self.assertEqual(order_item.product_name, "Resort Juice")
+        self.assertEqual(order_item.unit_price_ugx, 5000)
+        self.assertEqual(order_item.line_total_ugx, 5000)
+        self.assertIsNone(document_line.product_id)
+        self.assertEqual(document_line.description, "Resort Juice")
+        self.assertEqual(document_line.line_total_ugx, 5000)
+
+    def test_staff_cannot_delete_menu_item_linked_to_active_order(self):
+        order = Order.objects.create(
+            guest_name="Guest",
+            phone="+256700000001",
+            order_type=Order.OrderType.DINE_IN,
+            location="Table 1",
+            status=Order.Status.NEW,
+        )
+        order_item = OrderItem.objects.create(
+            order=order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=self.product.price_ugx,
+            quantity=1,
+            line_total_ugx=self.product.price_ugx,
+        )
+        self.login_as_staff()
+
+        response = self.client.delete(
+            f"/api/v1/staff/products/{self.product.pk}/"
+        )
+
         self.assertEqual(response.status_code, 400)
-        self.assertIn("historical orders", str(response.data["detail"]))
-        self.assertIn("saved invoices or receipts", str(response.data["detail"]))
+        self.assertIn("active orders", str(response.data["detail"]))
         self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
+        order_item.refresh_from_db()
+        self.assertEqual(order_item.product_id, self.product.pk)
 
     def test_staff_cannot_delete_cottage_with_reservation(self):
         LodgeReservation.objects.create(
