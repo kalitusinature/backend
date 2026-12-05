@@ -195,7 +195,7 @@ class StaffNotificationPreferences(APIView):
             "push_enabled": preferences.push_enabled,
             "sound_enabled": preferences.sound_enabled,
             "reminder_interval_hours": preferences.reminder_interval_hours,
-            "can_review_activity": (
+            "can_manage_announcements": (
                 request_user_can_review(preferences.user)
             ),
         }

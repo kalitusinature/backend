@@ -7,8 +7,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
-from pywebpush import WebPushException, webpush
+from pywebpush import WebPushException
 
 from .models import (
     StaffNotification,
@@ -19,15 +18,6 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
-PAGE_CATEGORIES = {
-    "orders": ("orders",),
-    "reservations": ("reservations", "pos"),
-    "products": ("products", "purchases"),
-    "purchases": ("purchases",),
-    "tasks": ("tasks",),
-    "employee-self-service": ("employee-self-service",),
-    "staff": ("staff", "staff-requests"),
-}
 PAGE_CATEGORY = {
     "orders": StaffNotification.Category.ORDERS,
     "reservations": StaffNotification.Category.RESERVATIONS,
@@ -163,6 +153,8 @@ def _persist_and_deliver(
 
 
 def _send_push(notification, *, task_id=None):
+    from .push_notifications import webpush
+
     subscriptions = StaffPushSubscription.objects.filter(
         user=notification.recipient,
         user__is_active=True,
@@ -177,6 +169,9 @@ def _send_push(notification, *, task_id=None):
         )
     ):
         logger.warning("Web Push is not configured; no staff push was sent.")
+        StaffNotification.objects.filter(pk=notification.pk).update(
+            push_status=StaffNotification.PushStatus.FAILED
+        )
         return
     payload_data = {
         "title": notification.title,

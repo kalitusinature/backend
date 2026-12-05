@@ -1981,6 +1981,15 @@ class EmployeeSelfServiceApiTests(TestCase):
         )
         self.assertEqual(staff_queue.status_code, 200, staff_queue.data)
         self.assertEqual(staff_queue.data["count"], 1)
+        focused_request = self.manager_client.get(
+            "/api/v1/staff/purchasing/staff-management/requests/",
+            {"id": request_id},
+        )
+        self.assertEqual(focused_request.status_code, 200, focused_request.data)
+        self.assertEqual(
+            [row["id"] for row in focused_request.data["results"]],
+            [request_id],
+        )
         manager_role, _ = Group.objects.get_or_create(name="Manager")
         self.employee_user.groups.add(manager_role)
         self_approval = self.employee_client.post(
@@ -2013,6 +2022,30 @@ class EmployeeSelfServiceApiTests(TestCase):
             format="json",
         )
         self.assertEqual(attendance_write.status_code, 405)
+
+    def test_manager_can_open_a_specific_employee_leave_request(self):
+        start = timezone.localdate() + timedelta(days=5)
+        submitted = self.employee_client.post(
+            "/api/v1/staff/purchasing/employee-self-service/leave-requests/",
+            {
+                "leave_type": "annual",
+                "start_date": start.isoformat(),
+                "end_date": (start + timedelta(days=2)).isoformat(),
+                "reason": "Family commitment",
+            },
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        focused_request = self.manager_client.get(
+            "/api/v1/staff/purchasing/staff-management/leave-requests/",
+            {"id": submitted.data["id"]},
+        )
+        self.assertEqual(focused_request.status_code, 200, focused_request.data)
+        self.assertEqual(
+            [row["id"] for row in focused_request.data["results"]],
+            [submitted.data["id"]],
+        )
 
     def test_salary_disbursement_posts_journal_and_tracks_outstanding_balance(self):
         payroll = self.create_approved_payroll()

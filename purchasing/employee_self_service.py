@@ -17,6 +17,7 @@ from rest_framework.views import APIView
 
 from core.models import StaffProfile
 from core.page_access import page_access_for_request, user_has_page_access
+from core.notification_services import users_with_page_access
 from core.push_notifications import notify_users
 from .finance import PAYROLL_MANAGER_ROLES, period_for_date
 from .models import (
@@ -307,16 +308,11 @@ def _record_history(
 
 
 def _notify_managers(request_row):
-    user_model = get_user_model()
-    user_ids = list(
-        user_model._default_manager.filter(is_active=True, is_staff=True)
-        .filter(Q(is_superuser=True) | Q(groups__name__in=MANAGEMENT_ROLES))
-        .exclude(pk=request_row.employee.user_id)
-        .values_list("pk", flat=True)
-        .distinct()
-    )
+    user_ids = users_with_page_access(("staff-requests", "payroll", "finance"))
+    if request_row.employee.user_id:
+        user_ids = user_ids.exclude(pk=request_row.employee.user_id)
     notify_users(
-        user_ids,
+        user_ids.values_list("pk", flat=True),
         "Employee request received",
         f"{request_row.reference} is ready for management review.",
         f"employee-request-{request_row.pk}",
@@ -359,15 +355,9 @@ def _notify_employee(request_row, title, message):
 
 
 def _notify_payment_managers(request_row, disbursement):
-    user_model = get_user_model()
-    user_ids = user_model._default_manager.filter(
-        is_active=True,
-        is_staff=True,
-    ).filter(
-        Q(is_superuser=True) | Q(groups__name__in=MANAGEMENT_ROLES)
-    ).values_list("pk", flat=True).distinct()
+    user_ids = users_with_page_access(("payroll", "finance", "staff-requests"))
     notify_users(
-        user_ids,
+        user_ids.values_list("pk", flat=True),
         "Employee payment recorded",
         f"A payment of {disbursement.amount_ugx} UGX was recorded for {request_row.employee.name}.",
         f"employee-payment-{disbursement.pk}",
@@ -399,15 +389,11 @@ def _leave_payload(row):
 
 
 def _notify_leave_managers(row):
-    user_model = get_user_model()
-    user_ids = user_model._default_manager.filter(
-        is_active=True,
-        is_staff=True,
-    ).filter(
-        Q(is_superuser=True) | Q(groups__name__in=MANAGEMENT_ROLES)
-    ).exclude(pk=row.employee.user_id).values_list("pk", flat=True).distinct()
+    user_ids = users_with_page_access(("staff-requests",))
+    if row.employee.user_id:
+        user_ids = user_ids.exclude(pk=row.employee.user_id)
     notify_users(
-        user_ids,
+        user_ids.values_list("pk", flat=True),
         "Leave request received",
         f"{row.employee.name} requested {row.leave_type} leave from {row.start_date} to {row.end_date}.",
         f"leave-request-{row.pk}",
@@ -802,6 +788,9 @@ class StaffLeaveRequests(APIView):
             "employee",
             "employee__department",
         )
+        request_id = request.query_params.get("id")
+        if request_id:
+            rows = rows.filter(pk=_positive_id(request_id, "id"))
         status_filter = request.query_params.get("status", "")
         if status_filter and status_filter not in StaffLeaveRequest.Status.values:
             raise ValidationError({"status": "Choose a supported leave status."})
@@ -922,6 +911,9 @@ class StaffEmployeeRequests(APIView):
             "disbursements__cash_account",
             "disbursements__cash_transaction__journal_entry",
         )
+        request_id = request.query_params.get("id")
+        if request_id:
+            rows = rows.filter(pk=_positive_id(request_id, "id"))
         query = str(request.query_params.get("q", "")).strip()
         if query:
             rows = rows.filter(

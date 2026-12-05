@@ -216,6 +216,12 @@ class StaffTasks(APIView):
                 f"staff-task-{task.pk}",
                 "tasks",
                 task_id=task.pk,
+                category="staff",
+                priority="important",
+                event_key=f"staff-task-assigned-{task.pk}",
+                related_type="staff_task",
+                related_id=task.pk,
+                action_url=f"/?page=tasks&task={task.pk}",
             )
         return Response(
             _task_payload(task, request.user, True, request.user.is_superuser),
@@ -261,6 +267,12 @@ class StaffTaskAction(APIView):
                 f"staff-task-review-{task.pk}",
                 "tasks",
                 task_id=task.pk,
+                category="staff",
+                priority="important",
+                event_key=f"staff-task-submitted-{task.pk}-{task.updated_at.isoformat()}",
+                related_type="staff_task",
+                related_id=task.pk,
+                action_url=f"/?page=tasks&task={task.pk}",
             )
         elif action in {"confirm", "reject"}:
             if not can_manage:
@@ -291,6 +303,12 @@ class StaffTaskAction(APIView):
                     f"staff-task-result-{task.pk}",
                     "tasks",
                     task_id=task.pk,
+                    category="staff",
+                    priority="important",
+                    event_key=f"staff-task-reviewed-{task.pk}-{task.status}-{task.updated_at.isoformat()}",
+                    related_type="staff_task",
+                    related_id=task.pk,
+                    action_url=f"/?page=tasks&task={task.pk}",
                 )
         elif action == "approve-deduction":
             if not is_superuser:

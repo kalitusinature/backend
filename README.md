@@ -54,6 +54,21 @@ Django migrations creates tables but does not copy catalog or order data.
 
 Debug mode is always disabled on Render, even if its `DEBUG` environment variable is accidentally set to `true`.
 
+### Notification reminders
+
+For reliable scheduled announcement publishing and approval/payment reminders,
+configure a host scheduler to run this command every 15 minutes using the
+backend's deployed environment:
+
+```text
+python manage.py dispatch_notification_reminders
+```
+
+The command is safe to run repeatedly: notifications are idempotent, and each
+recipient's configured reminder interval is respected. The portal also queues
+due dispatch opportunistically while staff are active, but a scheduler is needed
+to publish announcements and send reminders when nobody is using the portal.
+
 The Blueprint uses a Render PostgreSQL database and allows browser API calls from `https://kalitusi-nature-resort.odoo.com` and `https://kalitusinature.github.io`. Update these origins if either site domain changes.
 
 ## Public API

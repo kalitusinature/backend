@@ -339,6 +339,7 @@ class PublicOrderingApiTests(TestCase):
         active_staff = staff_model.objects.create_user(
             username="active-push-staff", password="staff-password", is_staff=True
         )
+        active_staff.groups.add(Group.objects.get(name="Admin"))
         inactive_staff = staff_model.objects.create_user(
             username="inactive-push-staff",
             password="staff-password",
@@ -362,7 +363,8 @@ class PublicOrderingApiTests(TestCase):
             location="Table 1",
         )
 
-        notify_new_order(order)
+        with self.captureOnCommitCallbacks(execute=True):
+            notify_new_order(order)
 
         send_push.assert_called_once()
         self.assertEqual(
@@ -2953,7 +2955,8 @@ class StaffApiTests(TestCase):
             auth="test-auth",
         )
 
-        notify_new_reservation(reservation)
+        with self.captureOnCommitCallbacks(execute=True):
+            notify_new_reservation(reservation)
 
         payload = json.loads(webpush_mock.call_args.kwargs["data"])
         self.assertEqual(payload["page"], "reservations")
