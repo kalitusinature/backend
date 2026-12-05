@@ -17,8 +17,8 @@ from .models import (
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ("name", "slug", "sort_order", "is_active")
-    list_editable = ("sort_order", "is_active")
+    list_display = ("name", "slug", "sort_order", "is_visible")
+    list_editable = ("sort_order", "is_visible")
     search_fields = ("name", "slug")
     prepopulated_fields = {"slug": ("name",)}
 

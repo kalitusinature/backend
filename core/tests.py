@@ -103,6 +103,60 @@ class PublicOrderingApiTests(TestCase):
             is_available=True,
         )
 
+    def test_public_menu_lists_visible_hierarchical_categories_and_multiple_assignments(self):
+        child = Category.objects.create(
+            name="Grilled burgers",
+            parent=self.category,
+        )
+        other = Category.objects.create(name="Lunch favourites")
+        hidden = Category.objects.create(name="Staff specials", is_visible=False)
+        hidden_parent = Category.objects.create(
+            name="Private menu",
+            is_visible=False,
+        )
+        hidden_child = Category.objects.create(
+            name="Private sides",
+            parent=hidden_parent,
+        )
+        self.product.categories.add(child, other, hidden, hidden_child)
+
+        category_response = self.client.get("/api/v1/categories/")
+        product_response = self.client.get("/api/v1/products/")
+        child_response = self.client.get(
+            "/api/v1/products/",
+            {"category": child.slug},
+        )
+        path_response = self.client.get(
+            "/api/v1/products/",
+            {"category": f"/{self.category.slug}/{child.slug}"},
+        )
+        hidden_response = self.client.get(
+            "/api/v1/products/",
+            {"category": hidden.slug},
+        )
+
+        category_rows = category_response.data
+        self.assertIn(child.pk, {row["id"] for row in category_rows})
+        self.assertNotIn(hidden.pk, {row["id"] for row in category_rows})
+        self.assertNotIn(hidden_child.pk, {row["id"] for row in category_rows})
+        category_order = [row["id"] for row in category_rows]
+        self.assertEqual(
+            category_order.index(child.pk),
+            category_order.index(self.category.pk) + 1,
+        )
+        self.assertEqual(
+            next(row for row in category_rows if row["id"] == child.pk)["path"],
+            f"/{self.category.slug}/{child.slug}",
+        )
+        self.assertEqual(len(product_response.data), 1)
+        self.assertEqual(len(child_response.data), 1)
+        self.assertEqual(len(path_response.data), 1)
+        self.assertEqual(hidden_response.data, [])
+        self.assertEqual(
+            set(product_response.data[0]["category_ids"]),
+            {self.category.pk, child.pk, other.pk},
+        )
+
     def test_backend_reservation_page_renders_with_lodge_preselection_support(self):
         response = self.client.get(
             "/reservation/",
@@ -2335,6 +2389,122 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("menu items", str(response.data["detail"]))
         self.assertTrue(Category.objects.filter(pk=self.category.pk).exists())
+
+    def test_nested_categories_and_multiple_menu_item_assignments_are_safe(self):
+        self.login_as_staff()
+        rolex = self.client.post(
+            "/api/v1/staff/categories/",
+            {
+                "name": "ROLEX MENU",
+                "slug": "",
+                "parent": None,
+                "is_visible": True,
+            },
+            format="json",
+        )
+        self.assertEqual(rolex.status_code, 201, rolex.data)
+        self.assertEqual(rolex.data["slug"], "rolex-menu")
+        self.assertEqual(rolex.data["path"], "/rolex-menu")
+        rolex_collision = self.client.post(
+            "/api/v1/staff/categories/",
+            {"name": "ROLEX-MENU", "slug": "", "is_visible": True},
+            format="json",
+        )
+        self.assertEqual(rolex_collision.status_code, 201, rolex_collision.data)
+        self.assertEqual(rolex_collision.data["slug"], "rolex-menu-2")
+
+        parent = Category.objects.create(name="Lunch meals", slug="lunch-meal")
+        child = Category.objects.create(
+            name="Sandwiches",
+            slug="sandwiches",
+            parent=parent,
+        )
+        second_category = Category.objects.create(name="Healthy options")
+        product = Product.objects.create(
+            name="Fruit salad",
+            category=parent,
+            price_ugx=8000,
+        )
+        product.categories.add(child, second_category)
+
+        category_rows = self.client.get("/api/v1/staff/categories/").data
+        parent_row = next(row for row in category_rows if row["id"] == parent.pk)
+        child_row = next(row for row in category_rows if row["id"] == child.pk)
+        self.assertEqual(parent_row["path"], "/lunch-meal")
+        self.assertEqual(parent_row["total_item_count"], 1)
+        self.assertEqual(child_row["path"], "/lunch-meal/sandwiches")
+        self.assertEqual(child_row["item_count"], 1)
+
+        created = self.client.post(
+            "/api/v1/staff/products/",
+            {
+                "name": "Breakfast wrap",
+                "category_id": parent.pk,
+                "category_ids": [parent.pk, child.pk, second_category.pk],
+                "price_ugx": 9000,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        created_product = Product.objects.get(pk=created.data["id"])
+        self.assertEqual(created_product.categories.count(), 3)
+        self.assertEqual(
+            set(created.data["category_ids"]),
+            {parent.pk, child.pk, second_category.pk},
+        )
+        self.assertEqual(Product.objects.filter(name="Breakfast wrap").count(), 1)
+
+        multipart_created = self.client.post(
+            "/api/v1/staff/products/",
+            {
+                "name": "Fruit plate",
+                "category_id": str(parent.pk),
+                "category_ids": json.dumps([parent.pk, second_category.pk]),
+                "price_ugx": "7000",
+            },
+            format="multipart",
+        )
+        self.assertEqual(multipart_created.status_code, 201, multipart_created.data)
+        self.assertEqual(
+            set(multipart_created.data["category_ids"]),
+            {parent.pk, second_category.pk},
+        )
+
+        invalid_parent = self.client.post(
+            "/api/v1/staff/categories/",
+            {
+                "name": "Too deep",
+                "slug": "too-deep",
+                "parent": child.pk,
+                "is_visible": True,
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_parent.status_code, 400, invalid_parent.data)
+
+        self.assertEqual(
+            self.client.delete(f"/api/v1/staff/categories/{child.pk}/").status_code,
+            204,
+        )
+        created_product.refresh_from_db()
+        self.assertTrue(created_product.categories.filter(pk=parent.pk).exists())
+        self.assertFalse(created_product.categories.filter(pk=child.pk).exists())
+
+        disposable_parent = Category.objects.create(name="Temporary section")
+        disposable_child = Category.objects.create(
+            name="Temporary subcategory",
+            parent=disposable_parent,
+        )
+        created_product.categories.add(disposable_child)
+        deleted = self.client.delete(
+            f"/api/v1/staff/categories/{disposable_parent.pk}/"
+        )
+        self.assertEqual(deleted.status_code, 204, deleted.data)
+        self.assertFalse(Category.objects.filter(pk=disposable_child.pk).exists())
+        self.assertTrue(Product.objects.filter(pk=created_product.pk).exists())
+        self.assertFalse(
+            created_product.categories.filter(pk=disposable_parent.pk).exists()
+        )
 
     def test_staff_cannot_delete_menu_item_referenced_by_order_or_invoice(self):
         order = Order.objects.create(

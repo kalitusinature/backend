@@ -5,7 +5,8 @@ from datetime import date, datetime, timedelta
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
-from django.db.models import Avg, Count
+from django.db.models import Avg, Case, Count, IntegerField, Prefetch, Q, Value, When
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
@@ -72,7 +73,7 @@ class GuestCartAccessMixin:
         digest = hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
         return (
             GuestCart.objects.filter(token_digest=digest)
-            .prefetch_related("items__product")
+            .prefetch_related("items__product__categories__parent")
             .first()
         )
 
@@ -132,7 +133,9 @@ class GuestCartView(GuestCartAccessMixin, APIView):
         if cart is None:
             return self.unauthorized()
         cart.items.all().delete()
-        cart = GuestCart.objects.prefetch_related("items__product").get(pk=cart.pk)
+        cart = GuestCart.objects.prefetch_related(
+            "items__product__categories__parent"
+        ).get(pk=cart.pk)
         return Response(GuestCartSerializer(cart).data)
 
 
@@ -187,7 +190,9 @@ class GuestCartItemDetail(GuestCartAccessMixin, APIView):
             item.quantity = quantity
             item.save(update_fields=["quantity"])
         cart.save(update_fields=["updated_at"])
-        cart = GuestCart.objects.prefetch_related("items__product").get(pk=cart.pk)
+        cart = GuestCart.objects.prefetch_related(
+            "items__product__categories__parent"
+        ).get(pk=cart.pk)
         return Response(GuestCartSerializer(cart).data)
 
     def delete(self, request, product_slug):
@@ -196,28 +201,74 @@ class GuestCartItemDetail(GuestCartAccessMixin, APIView):
             return self.unauthorized()
         cart.items.filter(product__slug=product_slug).delete()
         cart.save(update_fields=["updated_at"])
-        cart = GuestCart.objects.prefetch_related("items__product").get(pk=cart.pk)
+        cart = GuestCart.objects.prefetch_related(
+            "items__product__categories__parent"
+        ).get(pk=cart.pk)
         return Response(GuestCartSerializer(cart).data)
 
 
 class CategoryList(generics.ListAPIView):
     serializer_class = CategorySerializer
-    queryset = Category.objects.filter(is_active=True)
+    queryset = (
+        Category.objects.filter(is_visible=True)
+        .filter(Q(parent__isnull=True) | Q(parent__is_visible=True))
+        .select_related("parent")
+        .annotate(
+            section_order=Coalesce("parent__sort_order", "sort_order"),
+            section_name=Coalesce("parent__name", "name"),
+            hierarchy_level=Case(
+                When(parent__isnull=True, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+        )
+        .order_by("section_order", "section_name", "hierarchy_level", "sort_order", "name")
+    )
 
 
 class ProductList(generics.ListAPIView):
     serializer_class = ProductSerializer
 
     def get_queryset(self):
-        queryset = Product.objects.filter(
-            is_available=True, category__is_active=True
-        ).select_related("category").annotate(
-            review_count=Count("reviews"),
-            average_rating=Avg("reviews__rating"),
+        visible_categories = Category.objects.filter(is_visible=True).filter(
+            Q(parent__isnull=True) | Q(parent__is_visible=True)
+        ).select_related("parent")
+        queryset = (
+            Product.objects.filter(
+                is_available=True,
+                categories__is_visible=True,
+            )
+            .filter(
+                Q(categories__parent__isnull=True)
+                | Q(categories__parent__is_visible=True)
+            )
+            .select_related("category")
+            .prefetch_related(
+                Prefetch("categories", queryset=visible_categories)
+            )
+            .annotate(
+                review_count=Count("reviews", distinct=True),
+                average_rating=Avg("reviews__rating"),
+            )
+            .distinct()
         )
         category = self.request.query_params.get("category")
         if category:
-            queryset = queryset.filter(category__slug=category)
+            path_parts = category.strip("/").split("/")
+            if len(path_parts) == 2:
+                queryset = queryset.filter(
+                    categories__slug=path_parts[1],
+                    categories__parent__slug=path_parts[0],
+                    categories__is_visible=True,
+                    categories__parent__is_visible=True,
+                )
+            elif len(path_parts) == 1:
+                queryset = queryset.filter(
+                    categories__slug=path_parts[0],
+                    categories__is_visible=True,
+                )
+            else:
+                queryset = queryset.none()
         featured = self.request.query_params.get("featured")
         if featured == "true":
             queryset = queryset.filter(is_featured=True)

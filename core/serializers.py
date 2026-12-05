@@ -1,7 +1,7 @@
 import hashlib
 
 from rest_framework import serializers
-from django.db.models import Avg, Count, Sum
+from django.db.models import Avg, Count, Q, Sum
 
 from .models import (
     Category,
@@ -19,14 +19,29 @@ from .reservation_rules import validate_lodge_stay
 
 
 class CategorySerializer(serializers.ModelSerializer):
+    parent = serializers.PrimaryKeyRelatedField(read_only=True)
+    path = serializers.CharField(read_only=True)
+
     class Meta:
         model = Category
-        fields = ("id", "name", "slug", "description", "sort_order")
+        fields = (
+            "id",
+            "name",
+            "slug",
+            "description",
+            "parent",
+            "path",
+            "sort_order",
+            "is_visible",
+        )
 
 
 class ProductSerializer(serializers.ModelSerializer):
-    category_name = serializers.CharField(source="category.name", read_only=True)
-    category_slug = serializers.CharField(source="category.slug", read_only=True)
+    categories = serializers.SerializerMethodField()
+    category_ids = serializers.SerializerMethodField()
+    category_name = serializers.SerializerMethodField()
+    category_slug = serializers.SerializerMethodField()
+    category_path = serializers.SerializerMethodField()
     price = serializers.IntegerField(source="price_ugx", read_only=True)
     image = serializers.URLField(source="image_url", read_only=True)
     average_rating = serializers.FloatField(read_only=True, allow_null=True)
@@ -38,8 +53,11 @@ class ProductSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "slug",
+            "categories",
+            "category_ids",
             "category_name",
             "category_slug",
+            "category_path",
             "description",
             "price",
             "image",
@@ -47,6 +65,41 @@ class ProductSerializer(serializers.ModelSerializer):
             "average_rating",
             "review_count",
         )
+
+    def get_visible_categories(self, product):
+        cached = getattr(product, "_prefetched_objects_cache", {}).get("categories")
+        if cached is not None:
+            return list(cached)
+        return list(
+            product.categories.filter(is_visible=True)
+            .filter(Q(parent__isnull=True) | Q(parent__is_visible=True))
+            .order_by("sort_order", "name")
+        )
+
+    def get_categories(self, product):
+        return CategorySerializer(self.get_visible_categories(product), many=True).data
+
+    def get_category_ids(self, product):
+        return [category.pk for category in self.get_visible_categories(product)]
+
+    def _primary_visible_category(self, product):
+        categories = self.get_visible_categories(product)
+        return next(
+            (category for category in categories if category.pk == product.category_id),
+            categories[0] if categories else None,
+        )
+
+    def get_category_name(self, product):
+        category = self._primary_visible_category(product)
+        return category.name if category else ""
+
+    def get_category_slug(self, product):
+        category = self._primary_visible_category(product)
+        return category.slug if category else ""
+
+    def get_category_path(self, product):
+        category = self._primary_visible_category(product)
+        return category.path if category else ""
 
 
 class GuestCartItemSerializer(serializers.ModelSerializer):
@@ -86,7 +139,13 @@ class GuestCartSerializer(serializers.ModelSerializer):
 class GuestCartItemAddSerializer(serializers.Serializer):
     product = serializers.SlugRelatedField(
         slug_field="slug",
-        queryset=Product.objects.filter(is_available=True, category__is_active=True),
+        queryset=Product.objects.filter(
+            is_available=True,
+            categories__is_visible=True,
+        ).filter(
+            Q(categories__parent__isnull=True)
+            | Q(categories__parent__is_visible=True)
+        ).distinct(),
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99, default=1)
 
@@ -132,7 +191,13 @@ class LodgeSerializer(serializers.ModelSerializer):
 class OrderLineInputSerializer(serializers.Serializer):
     product = serializers.SlugRelatedField(
         slug_field="slug",
-        queryset=Product.objects.filter(is_available=True, category__is_active=True),
+        queryset=Product.objects.filter(
+            is_available=True,
+            categories__is_visible=True,
+        ).filter(
+            Q(categories__parent__isnull=True)
+            | Q(categories__parent__is_visible=True)
+        ).distinct(),
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99)
 
@@ -162,7 +227,7 @@ class OrderCreateSerializer(serializers.Serializer):
                 GuestCart.objects.filter(
                     token_digest=hashlib.sha256(cart_token.encode("utf-8")).hexdigest()
                 )
-                .prefetch_related("items__product__category")
+                .prefetch_related("items__product__categories__parent")
                 .first()
             )
             if cart is None:
@@ -175,7 +240,12 @@ class OrderCreateSerializer(serializers.Serializer):
                     {"cart_token": "Your cart is empty."}
                 )
             if any(
-                not item.product.is_available or not item.product.category.is_active
+                not item.product.is_available
+                or not item.product.categories.filter(
+                    is_visible=True,
+                ).filter(
+                    Q(parent__isnull=True) | Q(parent__is_visible=True)
+                ).exists()
                 for item in cart_items
             ):
                 raise serializers.ValidationError(

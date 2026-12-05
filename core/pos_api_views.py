@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
+from django.db.models import Prefetch, Q
 from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -10,7 +11,7 @@ from .email_notifications import (
     send_order_review_invitation_email,
     send_payment_receipt_email,
 )
-from .models import Order, OrderItem, Payment, Product
+from .models import Category, Order, OrderItem, Payment, Product
 from .order_inventory import deduct_order_inventory_once
 from .payment_api_views import create_payment_receipt
 from .staff_api_serializers import (
@@ -26,8 +27,13 @@ class POSLineSerializer(serializers.Serializer):
         queryset=Product.objects.filter(
             is_available=True,
             allow_sales=True,
-            category__is_active=True,
-        ),
+            categories__is_visible=True,
+        )
+        .filter(
+            Q(categories__parent__isnull=True)
+            | Q(categories__parent__is_visible=True)
+        )
+        .distinct(),
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99)
 
@@ -70,29 +76,55 @@ class POSCheckoutSerializer(serializers.Serializer):
 
 class StaffPOSCatalog(StaffApiMixin, APIView):
     def get(self, request):
-        products = Product.objects.filter(
-            is_available=True,
-            allow_sales=True,
-            category__is_active=True,
-        ).select_related("category").order_by(
-            "category__sort_order", "category__name", "sort_order", "name"
+        visible_categories = Category.objects.filter(is_visible=True).filter(
+            Q(parent__isnull=True) | Q(parent__is_visible=True)
+        ).select_related("parent")
+        products = (
+            Product.objects.filter(
+                is_available=True,
+                allow_sales=True,
+                categories__is_visible=True,
+            )
+            .filter(
+                Q(categories__parent__isnull=True)
+                | Q(categories__parent__is_visible=True)
+            )
+            .select_related("category")
+            .prefetch_related(
+                Prefetch("categories", queryset=visible_categories)
+            )
+            .order_by("category__sort_order", "category__name", "sort_order", "name")
+            .distinct()
         )
+        product_rows = []
+        for product in products:
+            categories = list(product.categories.all())
+            primary_category = categories[0] if categories else product.category
+            product_rows.append(
+                {
+                    "id": product.pk,
+                    "slug": product.slug,
+                    "name": product.name,
+                    "category_id": primary_category.pk,
+                    "category_name": primary_category.name,
+                    "categories": [
+                        {
+                            "id": category.pk,
+                            "name": category.name,
+                            "slug": category.slug,
+                            "path": category.path,
+                        }
+                        for category in categories
+                    ],
+                    "price_ugx": product.price_ugx,
+                    "image_url": product.image_url,
+                    "sku": product.sku,
+                    "barcode": product.barcode,
+                }
+            )
         return Response(
             {
-                "products": [
-                    {
-                        "id": product.pk,
-                        "slug": product.slug,
-                        "name": product.name,
-                        "category_id": product.category_id,
-                        "category_name": product.category.name,
-                        "price_ugx": product.price_ugx,
-                        "image_url": product.image_url,
-                        "sku": product.sku,
-                        "barcode": product.barcode,
-                    }
-                    for product in products
-                ]
+                "products": product_rows
             }
         )
 
@@ -115,7 +147,13 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
                 pk__in=requested,
                 is_available=True,
                 allow_sales=True,
-                category__is_active=True,
+            )
+            .filter(
+                categories__is_visible=True,
+            )
+            .filter(
+                Q(categories__parent__isnull=True)
+                | Q(categories__parent__is_visible=True)
             )
             .select_related("category")
             .order_by("pk")

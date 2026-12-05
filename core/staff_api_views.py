@@ -1012,7 +1012,9 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
 
 
 class StaffProductListCreate(StaffApiMixin, generics.ListCreateAPIView):
-    queryset = Product.objects.select_related("category")
+    queryset = Product.objects.select_related("category").prefetch_related(
+        "categories__parent"
+    )
     serializer_class = StaffProductSerializer
 
 
@@ -1099,25 +1101,34 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
 
 
 class StaffCategoryListCreate(StaffApiMixin, generics.ListCreateAPIView):
-    queryset = Category.objects.all()
+    queryset = Category.objects.select_related("parent").annotate(
+        item_count=Count("menu_items", distinct=True)
+    )
     serializer_class = StaffCategorySerializer
 
 
 class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
-    queryset = Category.objects.all()
+    queryset = Category.objects.select_related("parent")
     serializer_class = StaffCategorySerializer
     http_method_names = ("get", "patch", "put", "delete", "options", "head")
 
+    @transaction.atomic
     def perform_destroy(self, instance):
-        if instance.products.exists():
+        related_categories = Category.objects.filter(
+            Q(pk=instance.pk) | Q(parent=instance)
+        )
+        if Product.objects.filter(category__in=related_categories).exists():
             raise ValidationError(
                 {
                     "detail": (
-                        "Cannot delete this category while it contains menu items. "
-                        "Delete or move its items first."
+                        "Cannot delete this category while menu items use it as their "
+                        "primary category. Move those items first; menu items will not "
+                        "be deleted."
                     )
                 }
             )
+        if instance.parent_id is None:
+            instance.children.all().delete()
         instance.delete()
 
 

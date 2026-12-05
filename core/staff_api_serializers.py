@@ -1,4 +1,5 @@
 import logging
+import json
 import uuid
 from urllib.parse import urlsplit
 
@@ -9,7 +10,7 @@ from django.contrib.auth import get_user_model, password_validation
 from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 from rest_framework import serializers
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -351,6 +352,16 @@ class ResortConfigurationSerializer(serializers.ModelSerializer):
 
 
 class StaffCategorySerializer(serializers.ModelSerializer):
+    parent = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.filter(parent__isnull=True),
+        allow_null=True,
+        required=False,
+    )
+    is_active = serializers.BooleanField(source="is_visible", required=False)
+    path = serializers.CharField(read_only=True)
+    item_count = serializers.SerializerMethodField()
+    total_item_count = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
         fields = (
@@ -359,11 +370,102 @@ class StaffCategorySerializer(serializers.ModelSerializer):
             "slug",
             "description",
             "parent",
+            "path",
             "image_url",
             "icon",
             "sort_order",
+            "is_visible",
             "is_active",
+            "item_count",
+            "total_item_count",
+            "created_at",
+            "updated_at",
         )
+        read_only_fields = (
+            "id",
+            "path",
+            "item_count",
+            "total_item_count",
+            "created_at",
+            "updated_at",
+        )
+        extra_kwargs = {
+            "slug": {"required": False, "allow_blank": True},
+        }
+
+    def get_item_count(self, category):
+        count = getattr(category, "item_count", None)
+        return count if count is not None else category.menu_items.count()
+
+    def get_total_item_count(self, category):
+        if category.parent_id:
+            return self.get_item_count(category)
+        return Product.objects.filter(
+            Q(categories=category) | Q(categories__parent=category)
+        ).distinct().count()
+
+    def validate_slug(self, value):
+        if value and Category.objects.filter(slug=value).exclude(
+            pk=getattr(self.instance, "pk", None)
+        ).exists():
+            raise serializers.ValidationError("This URL slug is already in use.")
+        return value
+
+    def validate(self, attrs):
+        parent = attrs.get(
+            "parent",
+            self.instance.parent if self.instance is not None else None,
+        )
+        if parent and self.instance and parent.pk == self.instance.pk:
+            raise serializers.ValidationError(
+                {"parent": "A category cannot be its own parent."}
+            )
+        if (
+            self.instance
+            and self.instance.parent_id is None
+            and self.instance.children.exists()
+            and parent is not None
+        ):
+            raise serializers.ValidationError(
+                {"parent": "Move or delete subcategories before nesting this category."}
+            )
+        return attrs
+
+
+class CategoryIdsField(serializers.Field):
+    default_error_messages = {
+        "invalid": "Provide a list of category identifiers.",
+        "empty": "Assign the menu item to at least one category.",
+        "duplicate": "A category can only be selected once.",
+        "missing": "One or more selected categories do not exist.",
+    }
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except json.JSONDecodeError as error:
+                raise serializers.ValidationError(self.error_messages["invalid"]) from error
+        if not isinstance(data, (list, tuple)):
+            raise serializers.ValidationError(self.error_messages["invalid"])
+        if not data:
+            raise serializers.ValidationError(self.error_messages["empty"])
+        try:
+            ids = [int(value) for value in data]
+        except (TypeError, ValueError) as error:
+            raise serializers.ValidationError(self.error_messages["invalid"]) from error
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError(self.error_messages["duplicate"])
+        categories = {
+            category.pk: category
+            for category in Category.objects.filter(pk__in=ids)
+        }
+        if len(categories) != len(ids):
+            raise serializers.ValidationError(self.error_messages["missing"])
+        return [categories[category_id] for category_id in ids]
+
+    def to_representation(self, value):
+        return [category.pk for category in value.all()]
 
 
 class LodgeImageSerializer(serializers.ModelSerializer):
@@ -569,9 +671,11 @@ class StaffLodgeBlockoutSerializer(serializers.ModelSerializer):
 
 class StaffProductSerializer(serializers.ModelSerializer):
     category_id = serializers.PrimaryKeyRelatedField(
-        source="category", queryset=Category.objects.all()
+        source="category", queryset=Category.objects.all(), required=False
     )
     category_name = serializers.CharField(source="category.name", read_only=True)
+    category_ids = CategoryIdsField(source="categories", required=False)
+    categories = serializers.SerializerMethodField()
     image_file = ImageFileField(required=False, write_only=True)
 
     class Meta:
@@ -584,6 +688,8 @@ class StaffProductSerializer(serializers.ModelSerializer):
             "barcode",
             "category_id",
             "category_name",
+            "category_ids",
+            "categories",
             "description",
             "price_ugx",
             "purchase_cost_ugx",
@@ -611,10 +717,43 @@ class StaffProductSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("id", "slug", "category_name", "created_at", "updated_at")
 
+    def get_categories(self, product):
+        categories = product.categories.all()
+        return [
+            {
+                "id": category.pk,
+                "name": category.name,
+                "slug": category.slug,
+                "path": category.path,
+                "parent": category.parent_id,
+                "is_visible": category.is_visible,
+                "sort_order": category.sort_order,
+            }
+            for category in categories
+        ]
+
+    def validate(self, attrs):
+        categories = attrs.get("categories")
+        category = attrs.get("category")
+        if categories:
+            if category and category not in categories:
+                raise serializers.ValidationError(
+                    {"category_id": "The primary category must also be selected."}
+                )
+            if category is None:
+                attrs["category"] = categories[0]
+        elif category is None and self.instance is None:
+            raise serializers.ValidationError(
+                {"category_ids": "Assign the menu item to at least one category."}
+            )
+        return attrs
+
     @transaction.atomic
     def create(self, validated_data):
         image_file = validated_data.pop("image_file", None)
+        categories = validated_data.pop("categories", None)
         product = super().create(validated_data)
+        product.categories.set(categories or [product.category])
         if image_file:
             result = _upload_cloudinary_image(
                 image_file, _new_image_public_id("products")
@@ -629,10 +768,15 @@ class StaffProductSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         image_file = validated_data.pop("image_file", None)
+        categories = validated_data.pop("categories", None)
+        if categories is None and "category" in validated_data:
+            categories = [validated_data["category"]]
         old_public_id = instance.image_public_id
 
         if image_file:
             product = super().update(instance, validated_data)
+            if categories is not None:
+                product.categories.set(categories)
             result = _upload_cloudinary_image(
                 image_file, _new_image_public_id("products")
             )
@@ -655,6 +799,8 @@ class StaffProductSerializer(serializers.ModelSerializer):
             validated_data["image_public_id"] = ""
 
         product = super().update(instance, validated_data)
+        if categories is not None:
+            product.categories.set(categories)
         if image_url_changed and old_public_id:
             transaction.on_commit(lambda: _delete_cloudinary_image(old_public_id))
         return product

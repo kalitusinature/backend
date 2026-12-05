@@ -2,6 +2,7 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Lower
@@ -23,16 +24,61 @@ class Category(models.Model):
     image_url = models.URLField(max_length=1000, blank=True)
     icon = models.CharField(max_length=40, blank=True)
     sort_order = models.PositiveSmallIntegerField(default=0)
-    is_active = models.BooleanField(default=True)
+    is_visible = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["sort_order", "name"]
         verbose_name_plural = "categories"
 
     def save(self, *args, **kwargs):
+        if self.parent_id:
+            if self.pk == self.parent_id:
+                raise ValidationError({"parent": "A category cannot be its own parent."})
+            parent_parent_id = type(self).objects.filter(
+                pk=self.parent_id
+            ).values_list("parent_id", flat=True).first()
+            if parent_parent_id is not None:
+                raise ValidationError(
+                    {"parent": "Only main categories can be selected as parents."}
+                )
+            if (
+                self.pk
+                and type(self).objects.filter(pk=self.pk, parent__isnull=True).exists()
+                and self.children.exists()
+            ):
+                raise ValidationError(
+                    {"parent": "Move or delete subcategories before nesting this category."}
+                )
         if not self.slug:
-            self.slug = slugify(self.name)
+            base_slug = slugify(self.name) or "category"
+            candidate = base_slug
+            suffix = 2
+            existing = type(self).objects.all()
+            if self.pk:
+                existing = existing.exclude(pk=self.pk)
+            while existing.filter(slug=candidate).exists():
+                candidate = f"{base_slug}-{suffix}"
+                suffix += 1
+            self.slug = candidate
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"slug"}
         super().save(*args, **kwargs)
+
+    @property
+    def is_active(self):
+        return self.is_visible
+
+    @is_active.setter
+    def is_active(self, value):
+        self.is_visible = value
+
+    @property
+    def path(self):
+        if self.parent_id:
+            return f"/{self.parent.slug}/{self.slug}"
+        return f"/{self.slug}"
 
     def __str__(self):
         return self.name
@@ -49,6 +95,12 @@ class Product(models.Model):
     slug = models.SlugField(max_length=130, unique=True, blank=True)
     category = models.ForeignKey(
         Category, on_delete=models.PROTECT, related_name="products"
+    )
+    categories = models.ManyToManyField(
+        Category,
+        through="MenuItemCategory",
+        related_name="menu_items",
+        blank=True,
     )
     description = models.TextField(blank=True)
     price_ugx = models.PositiveIntegerField(validators=[MinValueValidator(0)])
@@ -108,10 +160,40 @@ class Product(models.Model):
     def save(self, *args, **kwargs):
         if not self.slug:
             self.slug = slugify(self.name)
+        previous_category_id = None
+        if self.pk:
+            previous_category_id = type(self).objects.filter(pk=self.pk).values_list(
+                "category_id", flat=True
+            ).first()
         super().save(*args, **kwargs)
+        if previous_category_id != self.category_id or not self.categories.exists():
+            self.categories.set([self.category])
 
     def __str__(self):
         return self.name
+
+
+class MenuItemCategory(models.Model):
+    menu_item = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="category_assignments",
+    )
+    category = models.ForeignKey(
+        Category,
+        on_delete=models.CASCADE,
+        related_name="menu_item_assignments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "menu_item_categories"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("menu_item", "category"),
+                name="uniq_menu_item_category",
+            )
+        ]
 
 
 class Lodge(models.Model):
