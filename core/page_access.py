@@ -23,9 +23,13 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "lodges", "label": "Lodges & cottages"},
     {"id": "settings", "label": "Settings"},
 )
-PAGE_ACCESS_IDS = frozenset(option["id"] for option in PAGE_ACCESS_OPTIONS)
+SUPERUSER_ONLY_PAGE_IDS = frozenset({"data"})
+PAGE_ACCESS_IDS = frozenset(
+    option["id"] for option in PAGE_ACCESS_OPTIONS
+) | SUPERUSER_ONLY_PAGE_IDS
 
 PAGE_ACCESS_ROUTES = (
+    ("/api/v1/staff/data-management/", ("data",)),
     ("/api/v1/staff/pos/", ("pos",)),
     ("/api/v1/staff/dashboard/", ("dashboard",)),
     ("/api/v1/staff/orders/", ("orders",)),
@@ -109,9 +113,10 @@ def effective_page_access(user):
     page_ids = {"account"}
     group_ids = user.groups.values_list("id", flat=True)
     page_ids.update(
-        StaffRolePageGrant.objects.filter(group_id__in=group_ids).values_list(
-            "page_id", flat=True
-        )
+        StaffRolePageGrant.objects.filter(
+            group_id__in=group_ids,
+            page_id__in=PAGE_ACCESS_IDS - SUPERUSER_ONLY_PAGE_IDS,
+        ).values_list("page_id", flat=True)
     )
 
     return page_ids

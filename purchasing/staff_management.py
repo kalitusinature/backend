@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 from django.core.validators import URLValidator, validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
@@ -10,6 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from rest_framework.authentication import TokenAuthentication
+from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
@@ -703,6 +705,30 @@ class StaffEmployeeDetail(StaffManagementAPIView):
             for row in employee.assignment_history.all()
         ]
         return Response(payload)
+
+    def delete(self, request, pk):
+        if not request.user.is_superuser:
+            raise PermissionDenied("Only superusers can delete employee records.")
+        try:
+            with transaction.atomic():
+                employee = get_object_or_404(
+                    FinanceEmployee.objects.select_for_update(),
+                    pk=pk,
+                )
+                _save_employee_audit(request.user, "deleted", employee, ("record",))
+                employee.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This employee has protected attendance, payroll, request, or "
+                        "assignment history and cannot be deleted. Deactivate the "
+                        "employee record instead to preserve that history."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @transaction.atomic
     def patch(self, request, pk):

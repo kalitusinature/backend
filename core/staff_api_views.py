@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
@@ -48,6 +49,7 @@ from .order_inventory import deduct_order_inventory_once
 from .page_access import (
     PAGE_ACCESS_IDS,
     PAGE_ACCESS_OPTIONS,
+    SUPERUSER_ONLY_PAGE_IDS,
     effective_page_access,
     page_access_for_request,
 )
@@ -432,6 +434,44 @@ class StaffAccountListCreate(StaffApiMixin, APIView):
 class StaffAccountDetail(StaffApiMixin, APIView):
     permission_classes = (StaffSuperuserPermission,)
 
+    def delete(self, request, pk):
+        user = get_object_or_404(User._default_manager, pk=pk, is_staff=True)
+        if user.is_superuser:
+            raise PermissionDenied("Superuser accounts cannot be deleted here.")
+        if user.pk == request.user.pk:
+            raise PermissionDenied("You cannot delete your own account.")
+
+        try:
+            with transaction.atomic():
+                record_settings_change(
+                    request.user,
+                    "users",
+                    "user",
+                    user.pk,
+                    {
+                        "deleted": {
+                            "old": {
+                                "username": user.get_username(),
+                                "email": user.email,
+                            },
+                            "new": None,
+                        }
+                    },
+                    source="account_delete",
+                )
+                user.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This account is linked to protected historical records and "
+                        "cannot be deleted. Deactivate it instead to preserve those records."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @transaction.atomic
     def patch(self, request, pk):
         user = get_object_or_404(User, pk=pk, is_staff=True)
@@ -580,7 +620,9 @@ class StaffRolePageAccess(StaffApiMixin, APIView):
             raise ValidationError({"pages": "Provide a list of page identifiers."})
         if len(page_ids) != len(set(page_ids)):
             raise ValidationError({"pages": "Page identifiers must be unique."})
-        invalid_pages = sorted(set(page_ids) - PAGE_ACCESS_IDS)
+        invalid_pages = sorted(
+            set(page_ids) - (PAGE_ACCESS_IDS - SUPERUSER_ONLY_PAGE_IDS)
+        )
         if invalid_pages:
             raise ValidationError({"pages": "One or more pages are not supported."})
 

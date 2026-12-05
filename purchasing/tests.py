@@ -2506,6 +2506,62 @@ class StaffManagementFoundationApiTests(TestCase):
         self.assertEqual(legacy_create.status_code, 405)
         self.assertEqual(StaffManagementAuditLog.objects.count(), 4)
 
+    def test_only_superusers_can_delete_employee_records_and_history_is_preserved(self):
+        employee = FinanceEmployee.objects.create(
+            name="Delete Candidate",
+            employee_number="KAL-EMP-DELETE-001",
+        )
+        denied = self.client.delete(
+            f"/api/v1/staff/purchasing/staff-management/employees/{employee.pk}/"
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertTrue(FinanceEmployee.objects.filter(pk=employee.pk).exists())
+
+        owner = get_user_model().objects.create_superuser(
+            username="staff-delete-owner",
+            password="owner-password",
+        )
+        owner_client = APIClient()
+        owner_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=owner).key}"
+        )
+        deleted = owner_client.delete(
+            f"/api/v1/staff/purchasing/staff-management/employees/{employee.pk}/"
+        )
+        self.assertEqual(deleted.status_code, 204, deleted.data)
+        self.assertFalse(FinanceEmployee.objects.filter(pk=employee.pk).exists())
+        audit = StaffManagementAuditLog.objects.get(
+            actor=owner,
+            action="deleted",
+            object_type="employee",
+            object_id=str(employee.pk),
+        )
+        self.assertEqual(audit.details["employee_number"], "KAL-EMP-DELETE-001")
+
+        protected_employee = FinanceEmployee.objects.create(
+            name="Protected Employee",
+            employee_number="KAL-EMP-DELETE-002",
+        )
+        StaffEmployeeAssignmentHistory.objects.create(
+            employee=protected_employee,
+            actor=owner,
+            reason="Initial assignment",
+        )
+        rejected = owner_client.delete(
+            f"/api/v1/staff/purchasing/staff-management/employees/{protected_employee.pk}/"
+        )
+        self.assertEqual(rejected.status_code, 409, rejected.data)
+        self.assertTrue(
+            FinanceEmployee.objects.filter(pk=protected_employee.pk).exists()
+        )
+        self.assertFalse(
+            StaffManagementAuditLog.objects.filter(
+                actor=owner,
+                action="deleted",
+                object_id=str(protected_employee.pk),
+            ).exists()
+        )
+
     def test_non_hr_purchasing_role_cannot_read_staff_records(self):
         user = get_user_model().objects.create_user(
             username="purchasing-only",

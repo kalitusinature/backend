@@ -41,6 +41,7 @@ from .models import (
     SalesDocumentLine,
     StaffProfile,
     StaffPushSubscription,
+    StaffRolePageGrant,
     SupportTicket,
     SystemSettingsAuditLog,
 )
@@ -54,6 +55,14 @@ from .email_notifications import (
 from .payment_receipts import create_payment_receipt
 from .push_notifications import notify_new_order
 from .review_tokens import lodge_review_token, product_review_token
+from purchasing.models import (
+    FinanceEmployee,
+    InventoryLocation,
+    InventoryStockMovement,
+    JournalEntry,
+    PurchasingItem,
+    StockDeduction,
+)
 
 
 class ImageFileFieldLimitTests(SimpleTestCase):
@@ -2012,6 +2021,206 @@ class StaffReservationApprovalTests(TestCase):
         self.assertEqual(mail.outbox[0].to, ["guest@example.com"])
 
 
+class TransactionalDataManagementApiTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.owner = user_model.objects.create_superuser(
+            username="data-owner",
+            password="owner-password",
+        )
+        self.owner_client = APIClient()
+        self.owner_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.owner).key}"
+        )
+        self.admin = user_model.objects.create_user(
+            username="data-admin",
+            password="admin-password",
+            is_staff=True,
+        )
+        self.admin.groups.add(Group.objects.get(name="Admin"))
+        self.admin_client = APIClient()
+        self.admin_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.admin).key}"
+        )
+
+        self.category = Category.objects.create(name="Data purge products")
+        self.product = Product.objects.create(
+            name="Data purge product",
+            category=self.category,
+            price_ugx=1000,
+        )
+        self.lodge = Lodge.objects.create(name="Data purge lodge")
+        self.order = Order.objects.create(
+            guest_name="Purge guest",
+            phone="+256700000000",
+            order_type=Order.OrderType.DINE_IN,
+            location="Counter",
+        )
+        OrderItem.objects.create(
+            order=self.order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=1000,
+            quantity=1,
+            line_total_ugx=1000,
+        )
+        self.reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Purge guest",
+            phone="+256700000000",
+            check_in=date.today(),
+            check_out=date.today() + timedelta(days=1),
+            total_due_ugx=1000,
+        )
+        order_payment = Payment.objects.create(
+            order=self.order,
+            amount_ugx=1000,
+            method=Payment.Method.CASH,
+            transaction_reference="DATA-PURGE-ORDER-PAYMENT",
+            verified_by=self.admin,
+        )
+        reservation_payment = Payment.objects.create(
+            reservation=self.reservation,
+            amount_ugx=1000,
+            method=Payment.Method.CASH,
+            transaction_reference="DATA-PURGE-RESERVATION-PAYMENT",
+            verified_by=self.admin,
+        )
+        for payment, number, digest in (
+            (order_payment, "DATA-PURGE-ORDER-RECEIPT", "d" * 64),
+            (reservation_payment, "DATA-PURGE-STAY-RECEIPT", "e" * 64),
+        ):
+            PaymentReceipt.objects.create(
+                payment=payment,
+                number=number,
+                verification_token_digest=digest,
+                total_due_ugx=1000,
+                paid_to_date_ugx=1000,
+                balance_ugx=0,
+                pdf_data=b"test-pdf",
+            )
+        CustomerReview.objects.create(
+            product=self.product,
+            order=self.order,
+            reviewer_name="Purge guest",
+            rating=5,
+            comment="Order review to clear",
+        )
+        CustomerReview.objects.create(
+            lodge=self.lodge,
+            reservation=self.reservation,
+            reviewer_name="Purge guest",
+            rating=5,
+            comment="Reservation review to clear",
+        )
+        self.sales_document = SalesDocument.objects.create(
+            category=SalesDocument.Category.MENU,
+            document_date=date.today(),
+            payment_method=Payment.Method.CASH,
+            total_ugx=1000,
+            external_order=self.order,
+        )
+        self.stock_deduction = StockDeduction.objects.create(
+            order=self.order,
+            status_at_deduction=Order.Status.COMPLETED,
+        )
+        item = PurchasingItem.objects.create(
+            name="Data purge stock item",
+            sku="DATA-PURGE-STOCK",
+            category="Test",
+        )
+        location = InventoryLocation.objects.create(
+            name="Data purge inventory location",
+            code="DATA-PURGE",
+        )
+        self.movement = InventoryStockMovement.objects.create(
+            item=item,
+            location=location,
+            movement_type=InventoryStockMovement.MovementType.SALES,
+            quantity_out=1,
+            previous_balance=1,
+            new_balance=0,
+            source_type="order",
+            source_id=str(self.order.pk),
+            created_by=self.admin,
+        )
+        self.journal_entry = JournalEntry.objects.create(
+            source_type=JournalEntry.SourceType.MANUAL_TRANSACTION,
+            source_id=self.order.pk,
+            memo="Ledger entry remains after data purge",
+            created_by=self.admin,
+        )
+
+    def test_only_superusers_can_preview_or_clear_transactional_data(self):
+        endpoint = "/api/v1/staff/data-management/"
+        admin_role = Group.objects.get(name="Admin")
+        role_access_response = self.owner_client.put(
+            f"/api/v1/staff/account-roles/{admin_role.pk}/page-access/",
+            {"pages": ["data"]},
+            format="json",
+        )
+        self.assertEqual(role_access_response.status_code, 400)
+        StaffRolePageGrant.objects.create(group=admin_role, page_id="data")
+
+        denied_get = self.admin_client.get(endpoint)
+        denied_post = self.admin_client.post(
+            endpoint,
+            {"confirmation": "DELETE ALL TRANSACTION DATA"},
+            format="json",
+        )
+        self.assertEqual(denied_get.status_code, 403)
+        self.assertEqual(denied_post.status_code, 403)
+        self.assertNotIn("data", self.admin_client.get("/api/v1/staff/page-access/").data["pages"])
+        self.assertEqual(Order.objects.count(), 1)
+
+        summary = self.owner_client.get(endpoint)
+        self.assertEqual(summary.status_code, 200, summary.data)
+        self.assertEqual(summary.data["orders"], 1)
+        self.assertEqual(summary.data["reservations"], 1)
+        self.assertEqual(summary.data["payments"], 2)
+        self.assertEqual(summary.data["payment_receipts"], 2)
+        self.assertEqual(summary.data["customer_reviews"], 2)
+        self.assertEqual(summary.data["linked_sales_documents"], 1)
+
+        invalid = self.owner_client.post(
+            endpoint,
+            {"confirmation": "delete"},
+            format="json",
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.data)
+        self.assertTrue(Order.objects.filter(pk=self.order.pk).exists())
+        self.assertTrue(LodgeReservation.objects.filter(pk=self.reservation.pk).exists())
+
+        response = self.owner_client.post(
+            endpoint,
+            {"confirmation": "DELETE ALL TRANSACTION DATA"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["deleted"]["orders"], 1)
+        self.assertEqual(response.data["deleted"]["reservations"], 1)
+        self.assertEqual(response.data["deleted"]["payments"], 2)
+        self.assertEqual(response.data["deleted"]["payment_receipts"], 2)
+        self.assertFalse(Order.objects.exists())
+        self.assertFalse(LodgeReservation.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(PaymentReceipt.objects.exists())
+        self.assertFalse(CustomerReview.objects.exists())
+        self.assertFalse(StockDeduction.objects.exists())
+        self.sales_document.refresh_from_db()
+        self.assertIsNone(self.sales_document.external_order_id)
+        self.assertTrue(InventoryStockMovement.objects.filter(pk=self.movement.pk).exists())
+        self.assertTrue(JournalEntry.objects.filter(pk=self.journal_entry.pk).exists())
+        self.assertEqual(
+            SystemSettingsAuditLog.objects.filter(
+                actor=self.owner,
+                category="data",
+                source="data_management_purge",
+            ).count(),
+            1,
+        )
+
+
 class StaffApiTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -2621,6 +2830,85 @@ class StaffApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertTrue(get_user_model().objects.filter(pk=staff.pk).exists())
+
+    def test_only_superusers_can_delete_staff_accounts_and_protected_history_is_preserved(self):
+        owner = get_user_model().objects.create_superuser(
+            username="delete-owner",
+            email="delete-owner@example.com",
+            password="owner-password",
+        )
+        owner_client = APIClient()
+        owner_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=owner).key}"
+        )
+        staff = get_user_model().objects.create_user(
+            username="deletable-staff",
+            password="initial-password",
+            is_staff=True,
+        )
+        StaffProfile.objects.create(user=staff)
+        staff_token = Token.objects.create(user=staff)
+        employee = FinanceEmployee.objects.create(
+            name="Linked Staff Member",
+            employee_number="DELETE-LINK-001",
+            user=staff,
+        )
+
+        self.login_as_staff()
+        denied = self.client.delete(f"/api/v1/staff/accounts/{staff.pk}/")
+        self.assertEqual(denied.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=staff.pk).exists())
+
+        deleted = owner_client.delete(f"/api/v1/staff/accounts/{staff.pk}/")
+        self.assertEqual(deleted.status_code, 204, deleted.data)
+        self.assertFalse(get_user_model().objects.filter(pk=staff.pk).exists())
+        self.assertFalse(Token.objects.filter(pk=staff_token.pk).exists())
+        self.assertFalse(StaffProfile.objects.filter(user_id=staff.pk).exists())
+        employee.refresh_from_db()
+        self.assertIsNone(employee.user_id)
+        deletion_audit = SystemSettingsAuditLog.objects.get(
+            actor=owner,
+            category="users",
+            target_type="user",
+            target_id=str(staff.pk),
+            source="account_delete",
+        )
+        self.assertEqual(
+            deletion_audit.changes["deleted"]["old"]["username"],
+            "deletable-staff",
+        )
+
+        protected_staff = get_user_model().objects.create_user(
+            username="protected-staff",
+            password="initial-password",
+            is_staff=True,
+        )
+        SystemSettingsAuditLog.objects.create(
+            actor=protected_staff,
+            category="users",
+            target_type="user",
+            target_id=str(protected_staff.pk),
+            changes={},
+            source="test",
+        )
+        rejected = owner_client.delete(
+            f"/api/v1/staff/accounts/{protected_staff.pk}/"
+        )
+        self.assertEqual(rejected.status_code, 409, rejected.data)
+        self.assertTrue(get_user_model().objects.filter(pk=protected_staff.pk).exists())
+        self.assertFalse(
+            SystemSettingsAuditLog.objects.filter(
+                actor=owner,
+                target_id=str(protected_staff.pk),
+                source="account_delete",
+            ).exists()
+        )
+
+        superuser_delete = owner_client.delete(
+            f"/api/v1/staff/accounts/{owner.pk}/"
+        )
+        self.assertEqual(superuser_delete.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=owner.pk).exists())
 
     def test_staff_login_rejects_non_staff_users(self):
         response = self.client.post(

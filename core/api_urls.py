@@ -19,6 +19,7 @@ from .communication_views import (
     StaffCommunicationSocketTicketView,
     StaffCommunicationUnread,
 )
+from .data_management import StaffTransactionDataManagement
 from .api_views import (
     CategoryList,
     GuestCartCreate,
@@ -88,6 +89,11 @@ from .review_api_views import (
 )
 
 urlpatterns = [
+    path(
+        "staff/data-management/",
+        StaffTransactionDataManagement.as_view(),
+        name="staff_api_data_management",
+    ),
     path("staff/purchasing/", include("purchasing.api_urls")),
     path(
         "staff/communications/settings/",
