@@ -20,6 +20,13 @@ from .communication_views import (
     StaffCommunicationUnread,
 )
 from .data_management import StaffTransactionDataManagement
+from .notification_api_views import (
+    StaffNotificationActivity,
+    StaffNotificationList,
+    StaffNotificationMarkAllRead,
+    StaffNotificationMarkRead,
+    StaffNotificationPreferences,
+)
 from .api_views import (
     CategoryList,
     GuestCartCreate,
@@ -92,6 +99,31 @@ from .review_api_views import (
 )
 
 urlpatterns = [
+    path(
+        "staff/notifications/",
+        StaffNotificationList.as_view(),
+        name="staff_notifications",
+    ),
+    path(
+        "staff/notifications/mark-all-read/",
+        StaffNotificationMarkAllRead.as_view(),
+        name="staff_notifications_mark_all_read",
+    ),
+    path(
+        "staff/notifications/preferences/",
+        StaffNotificationPreferences.as_view(),
+        name="staff_notification_preferences",
+    ),
+    path(
+        "staff/notifications/activity/",
+        StaffNotificationActivity.as_view(),
+        name="staff_notification_activity",
+    ),
+    path(
+        "staff/notifications/<int:pk>/read/",
+        StaffNotificationMarkRead.as_view(),
+        name="staff_notification_mark_read",
+    ),
     path(
         "staff/data-management/",
         StaffTransactionDataManagement.as_view(),

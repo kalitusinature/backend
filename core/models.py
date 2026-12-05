@@ -1144,6 +1144,92 @@ class SystemSettingsAuditLog(models.Model):
         ]
 
 
+class StaffNotification(models.Model):
+    class Category(models.TextChoices):
+        STAFF = "staff", "Staff management"
+        INVENTORY = "inventory", "Inventory and stock"
+        APPROVALS = "approvals", "Pending approvals"
+        PAYMENTS = "payments", "Employee payments"
+        RESERVATIONS = "reservations", "Reservations"
+        ORDERS = "orders", "Orders"
+        SYSTEM = "system", "System announcements"
+
+    class Priority(models.TextChoices):
+        NORMAL = "normal", "Normal"
+        IMPORTANT = "important", "Important"
+        URGENT = "urgent", "Urgent"
+
+    class PushStatus(models.TextChoices):
+        NOT_REQUESTED = "not_requested", "Not requested"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="staff_notifications",
+    )
+    category = models.CharField(max_length=20, choices=Category.choices)
+    priority = models.CharField(
+        max_length=12,
+        choices=Priority.choices,
+        default=Priority.NORMAL,
+    )
+    title = models.CharField(max_length=180)
+    message = models.TextField(max_length=1200)
+    event_key = models.CharField(max_length=220, blank=True)
+    related_type = models.CharField(max_length=48, blank=True)
+    related_id = models.CharField(max_length=80, blank=True)
+    action_url = models.CharField(max_length=500, blank=True)
+    page = models.CharField(max_length=40, blank=True)
+    target_reference = models.CharField(max_length=120, blank=True)
+    tag = models.CharField(max_length=120, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    push_status = models.CharField(
+        max_length=16,
+        choices=PushStatus.choices,
+        default=PushStatus.NOT_REQUESTED,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["recipient", "read_at", "-created_at"]),
+            models.Index(fields=["recipient", "category", "-created_at"]),
+            models.Index(fields=["related_type", "related_id"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("recipient", "event_key"),
+                condition=~models.Q(event_key=""),
+                name="unique_staff_notification_event",
+            ),
+        ]
+
+
+class StaffNotificationPreference(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="staff_notification_preferences",
+    )
+    enabled_categories = models.JSONField(null=True, blank=True, default=None)
+    in_app_enabled = models.BooleanField(default=True)
+    push_enabled = models.BooleanField(default=True)
+    sound_enabled = models.BooleanField(default=False)
+    reminder_interval_hours = models.PositiveSmallIntegerField(
+        default=24,
+        validators=[MinValueValidator(1), MaxValueValidator(168)],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class StaffNotificationSchedule(models.Model):
+    key = models.CharField(max_length=32, primary_key=True)
+    last_run_at = models.DateTimeField(null=True, blank=True)
+
+
 class StaffPushSubscription(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

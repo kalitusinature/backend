@@ -33,6 +33,7 @@ from .models import (
     PayrollAttendance,
     PayrollLine,
     PayrollPeriod,
+    StaffLeaveRequest,
 )
 from .services import create_journal_entry
 
@@ -320,6 +321,20 @@ def _notify_managers(request_row):
         f"{request_row.reference} is ready for management review.",
         f"employee-request-{request_row.pk}",
         "staff",
+        category=(
+            "payments"
+            if request_row.request_type
+            in (
+                EmployeeSelfServiceRequest.RequestType.SALARY_PAYMENT,
+                EmployeeSelfServiceRequest.RequestType.SALARY_ADVANCE,
+            )
+            else "approvals"
+        ),
+        priority="important",
+        event_key=f"employee-request-submitted-{request_row.pk}",
+        related_type="employee_request",
+        related_id=request_row.pk,
+        action_url=f"/?page=staff&request={request_row.pk}",
     )
 
 
@@ -331,7 +346,111 @@ def _notify_employee(request_row, title, message):
             message,
             f"employee-request-{request_row.pk}",
             "employee-self-service",
+            category="staff",
+            priority="important",
+            event_key=(
+                f"employee-request-update-{request_row.pk}-"
+                f"{request_row.status}-{request_row.updated_at.isoformat()}-{title}"
+            ),
+            related_type="employee_request",
+            related_id=request_row.pk,
+            action_url=f"/?page=employee-self-service&request={request_row.pk}",
         )
+
+
+def _notify_payment_managers(request_row, disbursement):
+    user_model = get_user_model()
+    user_ids = user_model._default_manager.filter(
+        is_active=True,
+        is_staff=True,
+    ).filter(
+        Q(is_superuser=True) | Q(groups__name__in=MANAGEMENT_ROLES)
+    ).values_list("pk", flat=True).distinct()
+    notify_users(
+        user_ids,
+        "Employee payment recorded",
+        f"A payment of {disbursement.amount_ugx} UGX was recorded for {request_row.employee.name}.",
+        f"employee-payment-{disbursement.pk}",
+        "staff",
+        category="payments",
+        priority="important",
+        event_key=f"employee-payment-recorded-{disbursement.pk}",
+        related_type="employee_payment",
+        related_id=disbursement.pk,
+        action_url=f"/?page=staff&request={request_row.pk}",
+    )
+
+
+def _leave_payload(row):
+    return {
+        "id": row.pk,
+        "employee_id": row.employee_id,
+        "employee": row.employee.name,
+        "department": row.employee.department.name if row.employee.department else "",
+        "leave_type": row.leave_type,
+        "start_date": row.start_date.isoformat(),
+        "end_date": row.end_date.isoformat(),
+        "reason": row.reason,
+        "status": row.status,
+        "manager_comments": row.manager_comments,
+        "submitted_at": row.submitted_at.isoformat(),
+        "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
+    }
+
+
+def _notify_leave_managers(row):
+    user_model = get_user_model()
+    user_ids = user_model._default_manager.filter(
+        is_active=True,
+        is_staff=True,
+    ).filter(
+        Q(is_superuser=True) | Q(groups__name__in=MANAGEMENT_ROLES)
+    ).exclude(pk=row.employee.user_id).values_list("pk", flat=True).distinct()
+    notify_users(
+        user_ids,
+        "Leave request received",
+        f"{row.employee.name} requested {row.leave_type} leave from {row.start_date} to {row.end_date}.",
+        f"leave-request-{row.pk}",
+        "staff",
+        category="approvals",
+        priority="important",
+        event_key=f"leave-request-submitted-{row.pk}",
+        related_type="leave_request",
+        related_id=row.pk,
+        action_url=f"/?page=staff&leave_request={row.pk}",
+    )
+
+
+def _notify_leave_employee(row):
+    if not row.employee.user_id:
+        return
+    title = (
+        "Leave request approved"
+        if row.status == StaffLeaveRequest.Status.APPROVED
+        else "Leave request update"
+    )
+    message = (
+        f"Your leave request from {row.start_date} to {row.end_date} was "
+        f"{row.status.replace('_', ' ')}."
+    )
+    if row.manager_comments:
+        message = f"{message} {row.manager_comments}"
+    notify_users(
+        [row.employee.user_id],
+        title,
+        message,
+        f"leave-request-{row.pk}",
+        "employee-self-service",
+        category="staff",
+        priority="important",
+        event_key=(
+            f"leave-request-decision-{row.pk}-{row.status}-"
+            f"{row.updated_at.isoformat()}"
+        ),
+        related_type="leave_request",
+        related_id=row.pk,
+        action_url=f"/?page=employee-self-service&leave_request={row.pk}",
+    )
 
 
 class EmployeeSelfServiceOverview(APIView):
@@ -614,6 +733,137 @@ class EmployeeSelfServiceRequests(APIView):
             pk=request_row.pk
         )
         return Response(_request_payload(request_row), status=201)
+
+
+class EmployeeSelfServiceLeaveRequests(APIView):
+    authentication_classes = (TokenAuthentication,)
+    permission_classes = (EmployeeSelfServicePermission,)
+
+    def get(self, request):
+        employee = _employee_for_user(request.user)
+        rows = StaffLeaveRequest.objects.filter(employee=employee).select_related(
+            "employee",
+            "employee__department",
+        )
+        return Response(_paginated(rows, request.query_params, _leave_payload))
+
+    @transaction.atomic
+    def post(self, request):
+        employee = _employee_for_user(request.user)
+        leave_type = str(request.data.get("leave_type", "")).strip()
+        if leave_type not in StaffLeaveRequest.LeaveType.values:
+            raise ValidationError({"leave_type": "Choose a supported leave type."})
+        start_date = _date(request.data.get("start_date"), "start_date")
+        end_date = _date(request.data.get("end_date"), "end_date")
+        if end_date < start_date:
+            raise ValidationError({"end_date": "The end date must be on or after the start date."})
+        if start_date < timezone.localdate():
+            raise ValidationError({"start_date": "Leave cannot start in the past."})
+        reason = str(request.data.get("reason", "")).strip()
+        if not reason or len(reason) > 4000:
+            raise ValidationError({"reason": "Add a reason of up to 4,000 characters."})
+        if StaffLeaveRequest.objects.filter(
+            employee=employee,
+            status__in=(
+                StaffLeaveRequest.Status.PENDING,
+                StaffLeaveRequest.Status.APPROVED,
+                StaffLeaveRequest.Status.MORE_INFO,
+            ),
+            start_date__lte=end_date,
+            end_date__gte=start_date,
+        ).exists():
+            raise ValidationError(
+                {"start_date": "This date range overlaps an active leave request."}
+            )
+        row = StaffLeaveRequest.objects.create(
+            employee=employee,
+            leave_type=leave_type,
+            start_date=start_date,
+            end_date=end_date,
+            reason=reason,
+        )
+        transaction.on_commit(
+            lambda: _notify_leave_managers(row),
+            robust=True,
+        )
+        row = StaffLeaveRequest.objects.select_related(
+            "employee",
+            "employee__department",
+        ).get(pk=row.pk)
+        return Response(_leave_payload(row), status=201)
+
+
+class StaffLeaveRequests(APIView):
+    authentication_classes = (TokenAuthentication,)
+    permission_classes = (StaffRequestManagementPermission,)
+
+    def get(self, request):
+        rows = StaffLeaveRequest.objects.select_related(
+            "employee",
+            "employee__department",
+        )
+        status_filter = request.query_params.get("status", "")
+        if status_filter and status_filter not in StaffLeaveRequest.Status.values:
+            raise ValidationError({"status": "Choose a supported leave status."})
+        if status_filter:
+            rows = rows.filter(status=status_filter)
+        department_id = request.query_params.get("department_id")
+        if department_id:
+            rows = rows.filter(
+                employee__department_id=_positive_id(department_id, "department_id")
+            )
+        query = str(request.query_params.get("q", "")).strip()
+        if query:
+            rows = rows.filter(
+                Q(employee__name__icontains=query)
+                | Q(employee__employee_number__icontains=query)
+            )
+        return Response(_paginated(rows, request.query_params, _leave_payload))
+
+    @transaction.atomic
+    def post(self, request, pk):
+        row = get_object_or_404(
+            StaffLeaveRequest.objects.select_for_update().select_related(
+                "employee",
+                "employee__department",
+            ),
+            pk=pk,
+        )
+        if row.status not in (
+            StaffLeaveRequest.Status.PENDING,
+            StaffLeaveRequest.Status.MORE_INFO,
+        ):
+            raise ValidationError({"status": "This leave request has already been decided."})
+        decision = str(request.data.get("status", "")).strip()
+        if decision not in (
+            StaffLeaveRequest.Status.APPROVED,
+            StaffLeaveRequest.Status.REJECTED,
+            StaffLeaveRequest.Status.MORE_INFO,
+        ):
+            raise ValidationError(
+                {"status": "Choose approved, rejected or more_info."}
+            )
+        comments = str(request.data.get("comments", "")).strip()
+        if len(comments) > 4000:
+            raise ValidationError({"comments": "Keep feedback under 4,000 characters."})
+        row.status = decision
+        row.manager_comments = comments
+        row.decided_by = request.user
+        row.reviewed_at = timezone.now()
+        row.save(
+            update_fields=(
+                "status",
+                "manager_comments",
+                "decided_by",
+                "reviewed_at",
+                "updated_at",
+            )
+        )
+        transaction.on_commit(
+            lambda: _notify_leave_employee(row),
+            robust=True,
+        )
+        return Response(_leave_payload(row))
 
 
 class EmployeeSelfServiceRequestDetail(APIView):
@@ -1113,6 +1363,10 @@ class StaffEmployeeRequestDisbursement(StaffRequestManagementPermission, APIView
                 "Payment recorded",
                 f"Payment for request {row.reference} has been recorded.",
             ),
+            robust=True,
+        )
+        transaction.on_commit(
+            lambda: _notify_payment_managers(row, disbursement),
             robust=True,
         )
         return Response({

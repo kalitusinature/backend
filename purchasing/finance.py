@@ -63,6 +63,7 @@ from .models import (
     PayrollAttendanceAudit,
     PayrollLine,
     PayrollPeriod,
+    StaffTask,
     PaymentAllocation,
     PurchasingItem,
     PurchasingSettings,
@@ -272,7 +273,31 @@ def _payroll_calculations(start, end, employees, lock=False):
                     "account_id": advance.advance_account_id,
                 })
 
-        deductions = _money(missed_day_deduction + short_hours_deduction)
+        task_query = StaffTask.objects.filter(
+            employee=employee,
+            deduction_approved_at__isnull=False,
+            payroll_line__isnull=True,
+            due_date__lte=end,
+        ).exclude(status=StaffTask.Status.CONFIRMED)
+        if lock:
+            task_query = task_query.select_for_update()
+        task_deductions = [
+            {
+                "task_id": task.pk,
+                "title": task.title,
+                "hours": str(task.allotted_hours),
+                "amount_ugx": str(_money(task.allotted_hours * hourly_rate)),
+                "approved_by_id": task.deduction_approved_by_id,
+            }
+            for task in task_query.order_by("pk")
+        ]
+        task_deduction = sum(
+            (Decimal(row["amount_ugx"]) for row in task_deductions),
+            ZERO,
+        )
+        deductions = _money(
+            missed_day_deduction + short_hours_deduction + task_deduction
+        )
         basic = _money(basic)
         overtime_pay = _money(overtime_pay)
         advance_repayment = _money(sum(
@@ -301,6 +326,8 @@ def _payroll_calculations(start, end, employees, lock=False):
             "overtime_ugx": str(overtime_pay),
             "missed_day_deduction_ugx": str(_money(missed_day_deduction)),
             "short_hours_deduction_ugx": str(_money(short_hours_deduction)),
+            "task_deduction_ugx": str(_money(task_deduction)),
+            "task_deductions": task_deductions,
             "deductions_ugx": str(deductions),
             "advance_repayment_ugx": str(advance_repayment),
             "paye_ugx": str(ZERO),
@@ -1613,6 +1640,22 @@ class FinancePayroll(FinanceAPIView):
                 net_salary_ugx=net,
                 calculation_snapshot=calculation,
             )
+            task_ids = [
+                row["task_id"] for row in calculation["task_deductions"]
+            ]
+            if task_ids:
+                updated_tasks = StaffTask.objects.filter(
+                    pk__in=task_ids,
+                    employee=employee,
+                    deduction_approved_at__isnull=False,
+                    payroll_line__isnull=True,
+                ).update(payroll_line=payroll_line)
+                if updated_tasks != len(task_ids):
+                    raise ValidationError({
+                        "task_deductions": (
+                            "An approved task deduction changed after payroll preview."
+                        )
+                    })
             for repayment in calculation["advance_repayments"]:
                 advance = EmployeeSelfServiceRequest.objects.select_for_update().filter(
                     pk=repayment["request_id"],

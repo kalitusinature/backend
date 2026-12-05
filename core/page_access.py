@@ -15,6 +15,7 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "staff-requests", "label": "Staff Requests"},
     {"id": "attendance", "label": "Attendance"},
     {"id": "employee-self-service", "label": "Employee Self-Service"},
+    {"id": "tasks", "label": "Staff Tasks"},
     {"id": "payroll", "label": "Payroll"},
     {"id": "finance", "label": "Finance & Accounting"},
     {"id": "reservations", "label": "Reservations"},
@@ -46,6 +47,15 @@ PAGE_ACCESS_ROUTES = (
     ("/api/v1/staff/invoices/", ("invoices",)),
     ("/api/v1/staff/settings/audit/", ("settings",)),
     ("/api/v1/staff/settings/", ("settings",)),
+    ("/api/v1/staff/notifications/", ("account",)),
+    (
+        "/api/v1/staff/purchasing/staff-management/leave-requests/",
+        ("staff-requests",),
+    ),
+    (
+        "/api/v1/staff/purchasing/staff-tasks/",
+        ("tasks",),
+    ),
     (
         "/api/v1/staff/purchasing/employee-self-service/",
         ("employee-self-service",),
@@ -53,6 +63,10 @@ PAGE_ACCESS_ROUTES = (
     (
         "/api/v1/staff/purchasing/staff-management/requests/",
         ("staff-requests",),
+    ),
+    (
+        "/api/v1/staff/purchasing/announcements/",
+        ("settings",),
     ),
     (
         "/api/v1/staff/purchasing/staff-management/",

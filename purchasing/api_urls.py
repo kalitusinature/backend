@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .announcement_api_views import StaffAnnouncements
 from .finance import (
     FinanceAccountDetail,
     FinanceAccountView,
@@ -29,11 +30,13 @@ from .employee_self_service import (
     EmployeeSelfServiceRequestDetail,
     EmployeeSelfServiceRequests,
     EmployeeSelfServiceSalary,
+    EmployeeSelfServiceLeaveRequests,
     StaffEmployeeRequestDecision,
     StaffEmployeeRequestDetail,
     StaffEmployeeRequestDisbursement,
     StaffEmployeeRequestReview,
     StaffEmployeeRequests,
+    StaffLeaveRequests,
 )
 from .staff_management import (
     StaffDepartmentDetail,
@@ -45,6 +48,7 @@ from .staff_management import (
     StaffPositionDetail,
     StaffPositions,
 )
+from .staff_tasks import StaffTaskAction, StaffTasks
 from .external_orders import (
     ExternalOrderAction,
     ExternalOrderDeliveryConfirm,
@@ -104,13 +108,23 @@ from .views import (
 )
 
 urlpatterns = [
+    path("announcements/", StaffAnnouncements.as_view(), name="staff_announcements"),
+    path("staff-tasks/", StaffTasks.as_view(), name="staff_tasks"),
+    path(
+        "staff-tasks/<int:pk>/<str:action>/",
+        StaffTaskAction.as_view(),
+        name="staff_task_action",
+    ),
     path("employee-self-service/", EmployeeSelfServiceOverview.as_view(), name="employee_self_service_overview"),
     path("employee-self-service/attendance/", EmployeeSelfServiceAttendance.as_view(), name="employee_self_service_attendance"),
     path("employee-self-service/salary/", EmployeeSelfServiceSalary.as_view(), name="employee_self_service_salary"),
     path("employee-self-service/requests/", EmployeeSelfServiceRequests.as_view(), name="employee_self_service_requests"),
+    path("employee-self-service/leave-requests/", EmployeeSelfServiceLeaveRequests.as_view(), name="employee_self_service_leave_requests"),
     path("employee-self-service/requests/<int:pk>/", EmployeeSelfServiceRequestDetail.as_view(), name="employee_self_service_request_detail"),
     path("employee-self-service/requests/<int:pk>/cancel/", EmployeeSelfServiceRequestDetail.as_view(), name="employee_self_service_request_cancel"),
     path("staff-management/requests/", StaffEmployeeRequests.as_view(), name="staff_employee_requests"),
+    path("staff-management/leave-requests/", StaffLeaveRequests.as_view(), name="staff_leave_requests"),
+    path("staff-management/leave-requests/<int:pk>/decision/", StaffLeaveRequests.as_view(), name="staff_leave_request_decision"),
     path("staff-management/requests/<int:pk>/", StaffEmployeeRequestDetail.as_view(), name="staff_employee_request_detail"),
     path("staff-management/requests/<int:pk>/review/", StaffEmployeeRequestReview.as_view(), name="staff_employee_request_review"),
     path("staff-management/requests/<int:pk>/decision/", StaffEmployeeRequestDecision.as_view(), name="staff_employee_request_decision"),

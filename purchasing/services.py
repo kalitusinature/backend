@@ -307,6 +307,20 @@ def post_inventory_movement(
     if next_quantity < 0:
         raise ValidationError({"detail": f"Insufficient stock for {item.name}."})
 
+    low_stock_alert = False
+    out_of_stock_alert = False
+    if item.reorder_level > 0:
+        if next_quantity > item.reorder_level:
+            balance.low_stock_alert_active = False
+        elif not balance.low_stock_alert_active:
+            balance.low_stock_alert_active = True
+            low_stock_alert = next_quantity > 0
+    if next_quantity > 0:
+        balance.out_of_stock_alert_active = False
+    elif not balance.out_of_stock_alert_active:
+        balance.out_of_stock_alert_active = True
+        out_of_stock_alert = True
+
     previous_item_cost = item.average_unit_cost_ugx
     if quantity_in:
         previous_value = previous * balance.average_unit_cost_ugx
@@ -318,7 +332,13 @@ def post_inventory_movement(
         ).quantize(CENT, rounding=ROUND_HALF_UP)
     balance.quantity_on_hand = next_quantity
     balance.save(
-        update_fields=("quantity_on_hand", "average_unit_cost_ugx", "updated_at")
+        update_fields=(
+            "quantity_on_hand",
+            "average_unit_cost_ugx",
+            "low_stock_alert_active",
+            "out_of_stock_alert_active",
+            "updated_at",
+        )
     )
     item_balances = list(InventoryStockBalance.objects.filter(item=item))
     item.quantity_on_hand = sum(
@@ -367,6 +387,20 @@ def post_inventory_movement(
     if not movement.source_id:
         movement.source_id = movement.reference
     movement.save(update_fields=("source_type", "source_id"))
+    if low_stock_alert or out_of_stock_alert:
+        from core.push_notifications import notify_inventory_threshold
+
+        alert_type = "out_of_stock" if out_of_stock_alert else "low_stock"
+        transaction.on_commit(
+            lambda: notify_inventory_threshold(
+                item,
+                location,
+                next_quantity,
+                alert_type,
+                f"inventory-{alert_type}-{balance.pk}-{movement.pk}",
+            ),
+            robust=True,
+        )
     if quantity_in and item.average_unit_cost_ugx != previous_item_cost:
         record_recipe_cost_changes(item, actor=actor)
     sync_recipe_availability_for_item(item)

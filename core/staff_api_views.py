@@ -65,7 +65,11 @@ from .email_notifications import (
     notify_staff_password_reset_complete,
     send_staff_password_reset_email,
 )
-from .push_notifications import notify_new_reservation as notify_staff_new_reservation
+from .push_notifications import (
+    notify_new_reservation as notify_staff_new_reservation,
+    notify_order_status as notify_staff_order_status,
+    notify_reservation_staff_status,
+)
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 from .staff_api_serializers import (
     _delete_cloudinary_image,
@@ -994,6 +998,11 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
                 ),
                 robust=True,
             )
+        if updated.status != previous_status:
+            transaction.on_commit(
+                lambda: notify_staff_order_status(updated, previous_status),
+                robust=True,
+            )
         if (
             updated.status == Order.Status.CANCELLED
             and previous_status != Order.Status.CANCELLED
@@ -1453,6 +1462,10 @@ class StaffReservationUpdate(StaffApiMixin, generics.RetrieveUpdateDestroyAPIVie
         if updated.status != previous_status:
             transaction.on_commit(
                 lambda: notify_reservation_status(updated, previous_status),
+                robust=True,
+            )
+            transaction.on_commit(
+                lambda: notify_reservation_staff_status(updated, previous_status),
                 robust=True,
             )
 

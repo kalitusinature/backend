@@ -727,6 +727,8 @@ class InventoryStockBalance(models.Model):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    low_stock_alert_active = models.BooleanField(default=False)
+    out_of_stock_alert_active = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -2217,6 +2219,81 @@ class PayrollLine(models.Model):
         ]
 
 
+class StaffTask(models.Model):
+    class Status(models.TextChoices):
+        ASSIGNED = "assigned", "Assigned"
+        SUBMITTED = "submitted", "Submitted for review"
+        REJECTED = "rejected", "Needs more work"
+        CONFIRMED = "confirmed", "Confirmed"
+
+    title = models.CharField(max_length=160)
+    description = models.TextField(blank=True)
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="staff_tasks",
+    )
+    due_date = models.DateField()
+    allotted_hours = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    visible_to_employees = models.BooleanField(default=True)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.ASSIGNED,
+    )
+    completion_comment = models.TextField(blank=True)
+    review_comment = models.TextField(blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_staff_tasks",
+    )
+    payroll_review_required_at = models.DateTimeField(null=True, blank=True)
+    deduction_approved_at = models.DateTimeField(null=True, blank=True)
+    deduction_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_staff_task_deductions",
+    )
+    payroll_line = models.ForeignKey(
+        PayrollLine,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="staff_task_deductions",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_staff_tasks",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["due_date", "-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["employee", "status", "due_date"],
+                name="purchasing_task_employee_idx",
+            ),
+            models.Index(
+                fields=["status", "due_date"],
+                name="purchasing_task_status_due_idx",
+            ),
+        ]
+
+
 class PayrollAttendance(models.Model):
     class Status(models.TextChoices):
         PRESENT = "present", "Present"
@@ -2803,3 +2880,96 @@ class PurchaseAuditLog(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-pk"]
+
+
+class StaffLeaveRequest(models.Model):
+    class LeaveType(models.TextChoices):
+        ANNUAL = "annual", "Annual leave"
+        SICK = "sick", "Sick leave"
+        UNPAID = "unpaid", "Unpaid leave"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending review"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+        MORE_INFO = "more_info", "More information requested"
+
+    employee = models.ForeignKey(
+        FinanceEmployee,
+        on_delete=models.PROTECT,
+        related_name="leave_requests",
+    )
+    leave_type = models.CharField(max_length=12, choices=LeaveType.choices)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    reason = models.TextField(max_length=4000)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    manager_comments = models.TextField(blank=True, max_length=4000)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="decided_leave_requests",
+    )
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-submitted_at", "-id"]
+        indexes = [
+            models.Index(fields=["status", "-submitted_at"]),
+            models.Index(fields=["employee", "-submitted_at"]),
+        ]
+
+
+class SystemAnnouncement(models.Model):
+    class Audience(models.TextChoices):
+        ALL = "all", "All employees"
+        DEPARTMENTS = "departments", "Selected departments"
+        EMPLOYEES = "employees", "Selected employees"
+
+    title = models.CharField(max_length=180)
+    message = models.TextField(max_length=4000)
+    priority = models.CharField(
+        max_length=12,
+        choices=[
+            ("normal", "Normal"),
+            ("important", "Important"),
+            ("urgent", "Urgent"),
+        ],
+        default="normal",
+    )
+    audience = models.CharField(
+        max_length=12,
+        choices=Audience.choices,
+        default=Audience.ALL,
+    )
+    departments = models.ManyToManyField(
+        FinanceDepartment,
+        blank=True,
+        related_name="system_announcements",
+    )
+    employees = models.ManyToManyField(
+        FinanceEmployee,
+        blank=True,
+        related_name="system_announcements",
+    )
+    publish_at = models.DateTimeField(default=timezone.now)
+    published_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="published_system_announcements",
+    )
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-publish_at", "-id"]
+        indexes = [models.Index(fields=["dispatched_at", "publish_at"])]
