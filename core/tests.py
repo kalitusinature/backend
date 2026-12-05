@@ -2682,6 +2682,58 @@ class StaffApiTests(TestCase):
         self.assertEqual(dashboard_response.status_code, 200)
         self.assertEqual(dashboard_response.data["orders_total"], 0)
 
+    def test_dashboard_activity_trend_uses_daily_order_and_reservation_records(self):
+        today = timezone.localdate()
+        recent_order = Order.objects.create(
+            guest_name="Recent Guest",
+            phone="+256700000021",
+            order_type=Order.OrderType.DINE_IN,
+            location="Table 6",
+        )
+        older_order = Order.objects.create(
+            guest_name="Older Guest",
+            phone="+256700000022",
+            order_type=Order.OrderType.DINE_IN,
+            location="Table 7",
+        )
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Trend Guest",
+            phone="+256700000023",
+            check_in=today + timedelta(days=1),
+            check_out=today + timedelta(days=2),
+        )
+        recent_date = today - timedelta(days=1)
+        older_date = today - timedelta(days=5)
+        outside_range_date = today - timedelta(days=14)
+        Order.objects.filter(pk=recent_order.pk).update(
+            created_at=timezone.make_aware(
+                datetime.combine(recent_date, datetime.min.time())
+            )
+        )
+        Order.objects.filter(pk=older_order.pk).update(
+            created_at=timezone.make_aware(
+                datetime.combine(outside_range_date, datetime.min.time())
+            )
+        )
+        LodgeReservation.objects.filter(pk=reservation.pk).update(
+            created_at=timezone.make_aware(
+                datetime.combine(older_date, datetime.min.time())
+            )
+        )
+        self.login_as_staff()
+
+        response = self.client.get("/api/v1/staff/dashboard/")
+
+        self.assertEqual(response.status_code, 200)
+        trend = {entry["date"]: entry for entry in response.data["activity_trend"]}
+        self.assertEqual(len(trend), 14)
+        self.assertEqual(trend[recent_date.isoformat()]["orders"], 1)
+        self.assertEqual(trend[recent_date.isoformat()]["reservations"], 0)
+        self.assertEqual(trend[older_date.isoformat()]["orders"], 0)
+        self.assertEqual(trend[older_date.isoformat()]["reservations"], 1)
+        self.assertNotIn(outside_range_date.isoformat(), trend)
+
     def test_staff_can_read_reply_and_clear_unread_customer_chat(self):
         conversation = ChatConversation.objects.create(
             guest_name="Chat Guest",

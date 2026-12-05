@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models import Count, Q
+from django.db.models.functions import TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils.crypto import get_random_string
@@ -800,6 +801,8 @@ class SystemSettingsAuditLogView(StaffApiMixin, APIView):
 class StaffDashboard(StaffApiMixin, APIView):
     def get(self, request):
         active_orders = Order.objects.filter(archived_at__isnull=True)
+        today = timezone.localdate()
+        trend_start = today - timedelta(days=13)
         order_status_counts = {
             entry["status"]: entry["count"]
             for entry in active_orders.values("status").annotate(count=Count("id"))
@@ -810,6 +813,46 @@ class StaffDashboard(StaffApiMixin, APIView):
                 count=Count("id")
             )
         }
+        order_activity = {
+            entry["date"]: entry["count"]
+            for entry in active_orders.filter(
+                created_at__date__gte=trend_start,
+                created_at__date__lte=today,
+            )
+            .annotate(
+                date=TruncDate(
+                    "created_at",
+                    tzinfo=timezone.get_current_timezone(),
+                )
+            )
+            .values("date")
+            .annotate(count=Count("id"))
+        }
+        reservation_activity = {
+            entry["date"]: entry["count"]
+            for entry in LodgeReservation.objects.filter(
+                created_at__date__gte=trend_start,
+                created_at__date__lte=today,
+            )
+            .annotate(
+                date=TruncDate(
+                    "created_at",
+                    tzinfo=timezone.get_current_timezone(),
+                )
+            )
+            .values("date")
+            .annotate(count=Count("id"))
+        }
+        activity_trend = []
+        for day_offset in range(14):
+            date = trend_start + timedelta(days=day_offset)
+            activity_trend.append(
+                {
+                    "date": date.isoformat(),
+                    "orders": order_activity.get(date, 0),
+                    "reservations": reservation_activity.get(date, 0),
+                }
+            )
         return Response(
             {
                 "orders_total": active_orders.count(),
@@ -820,6 +863,7 @@ class StaffDashboard(StaffApiMixin, APIView):
                 "pending_reservations": reservation_status_counts.get(
                     LodgeReservation.Status.PENDING, 0
                 ),
+                "activity_trend": activity_trend,
                 "products_total": Product.objects.count(),
                 "categories_total": Category.objects.count(),
                 "lodges_total": Lodge.objects.count(),
