@@ -1072,6 +1072,23 @@ class StaffProductListCreate(StaffApiMixin, generics.ListCreateAPIView):
     )
     serializer_class = StaffProductSerializer
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        category_id = self.request.query_params.get("category")
+        if not category_id:
+            return queryset
+        try:
+            category_id = int(category_id)
+        except ValueError as error:
+            raise ValidationError({"category": "Enter a valid category ID."}) from error
+        if category_id < 1:
+            raise ValidationError({"category": "Enter a valid category ID."})
+
+        category_ids = category_descendant_ids(category_id)
+        return queryset.filter(
+            Q(category_id__in=category_ids) | Q(categories__in=category_ids)
+        ).distinct()
+
 
 class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
     category = None

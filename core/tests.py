@@ -3512,6 +3512,47 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["price_ugx"], 9000)
 
+    def test_staff_products_can_be_filtered_by_category_and_descendants(self):
+        self.login_as_staff()
+        child = Category.objects.create(name="Cold Drinks", parent=self.category)
+        grandchild = Category.objects.create(name="Juice", parent=child)
+        other_category = Category.objects.create(name="Food")
+        descendant_product = Product.objects.create(
+            name="Orange Juice",
+            category=grandchild,
+            price_ugx=6000,
+        )
+        secondary_category_product = Product.objects.create(
+            name="Juice Special",
+            category=other_category,
+            price_ugx=7000,
+        )
+        secondary_category_product.categories.add(child)
+        outside_product = Product.objects.create(
+            name="Lunch",
+            category=other_category,
+            price_ugx=10000,
+        )
+
+        response = self.client.get(
+            f"/api/v1/staff/products/?category={self.category.pk}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {product["id"] for product in response.data},
+            {self.product.pk, descendant_product.pk, secondary_category_product.pk},
+        )
+        self.assertNotIn(outside_product.pk, {product["id"] for product in response.data})
+
+    def test_staff_products_reject_non_numeric_category_filters(self):
+        self.login_as_staff()
+
+        response = self.client.get("/api/v1/staff/products/?category=invalid")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("category", response.data)
+
     def test_staff_can_upload_product_image_for_public_menu(self):
         self.login_as_staff()
         with (
