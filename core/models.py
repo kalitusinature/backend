@@ -34,23 +34,19 @@ class Category(models.Model):
 
     def save(self, *args, **kwargs):
         if self.parent_id:
-            if self.pk == self.parent_id:
-                raise ValidationError({"parent": "A category cannot be its own parent."})
-            parent_parent_id = type(self).objects.filter(
-                pk=self.parent_id
-            ).values_list("parent_id", flat=True).first()
-            if parent_parent_id is not None:
-                raise ValidationError(
-                    {"parent": "Only main categories can be selected as parents."}
-                )
-            if (
-                self.pk
-                and type(self).objects.filter(pk=self.pk, parent__isnull=True).exists()
-                and self.children.exists()
-            ):
-                raise ValidationError(
-                    {"parent": "Move or delete subcategories before nesting this category."}
-                )
+            parent_id = self.parent_id
+            visited = set()
+            while parent_id is not None:
+                if parent_id == self.pk:
+                    raise ValidationError(
+                        {"parent": "A category cannot be moved under itself or its descendants."}
+                    )
+                if parent_id in visited:
+                    raise ValidationError({"parent": "The category hierarchy is invalid."})
+                visited.add(parent_id)
+                parent_id = type(self).objects.filter(
+                    pk=parent_id
+                ).values_list("parent_id", flat=True).first()
         if not self.slug:
             base_slug = slugify(self.name) or "category"
             candidate = base_slug
@@ -76,9 +72,19 @@ class Category(models.Model):
 
     @property
     def path(self):
-        if self.parent_id:
-            return f"/{self.parent.slug}/{self.slug}"
-        return f"/{self.slug}"
+        parts = [self.slug]
+        parent_id = self.parent_id
+        visited = {self.pk}
+        while parent_id is not None and parent_id not in visited:
+            visited.add(parent_id)
+            parent = type(self).objects.filter(pk=parent_id).values(
+                "slug", "parent_id"
+            ).first()
+            if parent is None:
+                break
+            parts.append(parent["slug"])
+            parent_id = parent["parent_id"]
+        return "/" + "/".join(reversed(parts))
 
     def __str__(self):
         return self.name
@@ -149,6 +155,7 @@ class Product(models.Model):
     image_url = models.URLField(max_length=1000, blank=True)
     image_public_id = models.CharField(max_length=255, blank=True)
     is_available = models.BooleanField(default=True)
+    is_menu_visible = models.BooleanField(default=True)
     is_featured = models.BooleanField(default=False)
     sort_order = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)

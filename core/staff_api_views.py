@@ -47,6 +47,7 @@ from .models import (
     StaffRolePageGrant,
     SystemSettingsAuditLog,
 )
+from .category_utils import category_descendant_ids
 from .order_inventory import deduct_order_inventory_once
 from .page_access import (
     PAGE_ACCESS_IDS,
@@ -1173,21 +1174,39 @@ class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def perform_destroy(self, instance):
-        related_categories = Category.objects.filter(
-            Q(pk=instance.pk) | Q(parent=instance)
-        )
-        if Product.objects.filter(category__in=related_categories).exists():
+        related_category_ids = category_descendant_ids(instance.pk)
+        if Product.objects.filter(category__in=related_category_ids).exists():
             raise ValidationError(
                 {
                     "detail": (
-                        "Cannot delete this category while menu items use it as their "
-                        "primary category. Move those items first; menu items will not "
-                        "be deleted."
+                        "Move menu items with a primary category in this category "
+                        "tree before deleting it."
                     )
                 }
             )
-        if instance.parent_id is None:
-            instance.children.all().delete()
+        category_parents = dict(
+            Category.objects.filter(pk__in=related_category_ids).values_list(
+                "pk", "parent_id"
+            )
+        )
+
+        def category_depth(category_id):
+            depth = 0
+            parent_id = category_parents.get(category_id)
+            visited = set()
+            while parent_id in category_parents and parent_id not in visited:
+                visited.add(parent_id)
+                depth += 1
+                parent_id = category_parents[parent_id]
+            return depth
+
+        descendant_ids = related_category_ids - {instance.pk}
+        for category_id in sorted(
+            descendant_ids,
+            key=category_depth,
+            reverse=True,
+        ):
+            Category.objects.filter(pk=category_id).delete()
         instance.delete()
 
 

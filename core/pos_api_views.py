@@ -1,7 +1,7 @@
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Prefetch
 from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -12,6 +12,7 @@ from .email_notifications import (
     send_payment_receipt_email,
 )
 from .models import Category, Order, OrderItem, Payment, Product
+from .category_utils import visible_category_ids
 from .order_inventory import deduct_order_inventory_once
 from .payment_api_views import create_payment_receipt
 from .staff_api_serializers import (
@@ -24,18 +25,17 @@ from .staff_api_views import StaffApiMixin
 class POSLineSerializer(serializers.Serializer):
     product = serializers.SlugRelatedField(
         slug_field="slug",
-        queryset=Product.objects.filter(
-            is_available=True,
-            allow_sales=True,
-            categories__is_visible=True,
-        )
-        .filter(
-            Q(categories__parent__isnull=True)
-            | Q(categories__parent__is_visible=True)
-        )
-        .distinct(),
+        queryset=Product.objects.none(),
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = Product.objects.filter(
+            is_available=True,
+            allow_sales=True,
+            categories__in=visible_category_ids(),
+        ).distinct()
 
 
 class POSCheckoutSerializer(serializers.Serializer):
@@ -76,18 +76,15 @@ class POSCheckoutSerializer(serializers.Serializer):
 
 class StaffPOSCatalog(StaffApiMixin, APIView):
     def get(self, request):
-        visible_categories = Category.objects.filter(is_visible=True).filter(
-            Q(parent__isnull=True) | Q(parent__is_visible=True)
+        allowed_category_ids = visible_category_ids()
+        visible_categories = Category.objects.filter(
+            pk__in=allowed_category_ids
         ).select_related("parent")
         products = (
             Product.objects.filter(
                 is_available=True,
                 allow_sales=True,
-                categories__is_visible=True,
-            )
-            .filter(
-                Q(categories__parent__isnull=True)
-                | Q(categories__parent__is_visible=True)
+                categories__in=allowed_category_ids,
             )
             .select_related("category")
             .prefetch_related(
@@ -148,13 +145,7 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
                 is_available=True,
                 allow_sales=True,
             )
-            .filter(
-                categories__is_visible=True,
-            )
-            .filter(
-                Q(categories__parent__isnull=True)
-                | Q(categories__parent__is_visible=True)
-            )
+            .filter(categories__in=visible_category_ids())
             .select_related("category")
             .order_by("pk")
         }

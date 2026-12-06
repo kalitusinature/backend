@@ -112,6 +112,10 @@ class PublicOrderingApiTests(TestCase):
             name="Grilled burgers",
             parent=self.category,
         )
+        grandchild = Category.objects.create(
+            name="Spicy burgers",
+            parent=child,
+        )
         other = Category.objects.create(name="Lunch favourites")
         hidden = Category.objects.create(name="Staff specials", is_visible=False)
         hidden_parent = Category.objects.create(
@@ -122,7 +126,18 @@ class PublicOrderingApiTests(TestCase):
             name="Private sides",
             parent=hidden_parent,
         )
-        self.product.categories.add(child, other, hidden, hidden_child)
+        hidden_grandchild = Category.objects.create(
+            name="Private sauces",
+            parent=hidden_child,
+        )
+        self.product.categories.add(
+            child,
+            grandchild,
+            other,
+            hidden,
+            hidden_child,
+            hidden_grandchild,
+        )
 
         category_response = self.client.get("/api/v1/categories/")
         product_response = self.client.get("/api/v1/products/")
@@ -134,6 +149,10 @@ class PublicOrderingApiTests(TestCase):
             "/api/v1/products/",
             {"category": f"/{self.category.slug}/{child.slug}"},
         )
+        deep_path_response = self.client.get(
+            "/api/v1/products/",
+            {"category": f"/{self.category.slug}/{child.slug}/{grandchild.slug}"},
+        )
         hidden_response = self.client.get(
             "/api/v1/products/",
             {"category": hidden.slug},
@@ -141,8 +160,10 @@ class PublicOrderingApiTests(TestCase):
 
         category_rows = category_response.data
         self.assertIn(child.pk, {row["id"] for row in category_rows})
+        self.assertIn(grandchild.pk, {row["id"] for row in category_rows})
         self.assertNotIn(hidden.pk, {row["id"] for row in category_rows})
         self.assertNotIn(hidden_child.pk, {row["id"] for row in category_rows})
+        self.assertNotIn(hidden_grandchild.pk, {row["id"] for row in category_rows})
         category_order = [row["id"] for row in category_rows]
         self.assertEqual(
             category_order.index(child.pk),
@@ -155,10 +176,44 @@ class PublicOrderingApiTests(TestCase):
         self.assertEqual(len(product_response.data), 1)
         self.assertEqual(len(child_response.data), 1)
         self.assertEqual(len(path_response.data), 1)
+        self.assertEqual(len(deep_path_response.data), 1)
         self.assertEqual(hidden_response.data, [])
         self.assertEqual(
             set(product_response.data[0]["category_ids"]),
-            {self.category.pk, child.pk, other.pk},
+            {self.category.pk, child.pk, grandchild.pk, other.pk},
+        )
+
+    def test_hidden_menu_products_stay_in_admin_but_not_public_catalog(self):
+        self.product.is_menu_visible = False
+        self.product.save(update_fields=("is_menu_visible",))
+
+        product_response = self.client.get("/api/v1/products/")
+        menu_response = self.client.get("/api/v1/odoo/menu/")
+        order_response = self.client.post(
+            "/api/v1/orders/",
+            {
+                "guest_name": "A Guest",
+                "phone": "+256700000000",
+                "order_type": "dine_in",
+                "location": "Table 4",
+                "payment_method": "cash",
+                "items": [{"product": self.product.slug, "quantity": 1}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(product_response.data, [])
+        self.assertNotIn(self.product.pk, {row["id"] for row in menu_response.data["products"]})
+        self.assertEqual(order_response.status_code, 400)
+
+    def test_default_product_groups_are_available_after_migration(self):
+        for name in ("Menu", "Farm Products", "Bar", "Outside Catering", "Others"):
+            self.assertTrue(
+                Category.objects.filter(name=name, parent__isnull=True).exists(),
+                name,
+            )
+        self.assertTrue(
+            Category.objects.filter(name="Beverages", parent__name="Bar").exists()
         )
 
     def test_odoo_menu_feed_includes_hierarchy_and_live_stock_availability(self):
@@ -166,7 +221,11 @@ class PublicOrderingApiTests(TestCase):
             name="Grilled burgers",
             parent=self.category,
         )
-        self.product.categories.add(child)
+        grandchild = Category.objects.create(
+            name="Spicy burgers",
+            parent=child,
+        )
+        self.product.categories.add(child, grandchild)
         self.product.track_stock = True
         self.product.save(update_fields=("track_stock",))
         main_location, _ = InventoryLocation.objects.get_or_create(
@@ -191,12 +250,23 @@ class PublicOrderingApiTests(TestCase):
             row for row in response.data["categories"] if row["id"] == child.pk
         )
         self.assertEqual(category["parent_id"], self.category.pk)
+        grandchild_row = next(
+            row for row in response.data["categories"] if row["id"] == grandchild.pk
+        )
+        self.assertEqual(grandchild_row["parent_id"], child.pk)
+        self.assertEqual(
+            grandchild_row["path"],
+            f"/{self.category.slug}/{child.slug}/{grandchild.slug}",
+        )
         product = next(
             row for row in response.data["products"] if row["id"] == self.product.pk
         )
         self.assertTrue(product["is_available"])
         self.assertEqual(product["stock_status"], "in_stock")
-        self.assertEqual(product["category_ids"], [self.category.pk, child.pk])
+        self.assertEqual(
+            product["category_ids"],
+            [self.category.pk, child.pk, grandchild.pk],
+        )
 
         balance.quantity_on_hand = 0
         balance.save(update_fields=("quantity_on_hand",))
@@ -2515,6 +2585,27 @@ class StaffApiTests(TestCase):
             slug="sandwiches",
             parent=parent,
         )
+        grandchild_response = self.client.post(
+            "/api/v1/staff/categories/",
+            {
+                "name": "Toasted sandwiches",
+                "parent": child.pk,
+                "is_visible": True,
+            },
+            format="json",
+        )
+        self.assertEqual(grandchild_response.status_code, 201, grandchild_response.data)
+        grandchild = Category.objects.get(pk=grandchild_response.data["id"])
+        self.assertEqual(
+            grandchild_response.data["path"],
+            "/lunch-meal/sandwiches/toasted-sandwiches",
+        )
+        invalid_reparent = self.client.patch(
+            f"/api/v1/staff/categories/{parent.pk}/",
+            {"parent": grandchild.pk},
+            format="json",
+        )
+        self.assertEqual(invalid_reparent.status_code, 400)
         second_category = Category.objects.create(name="Healthy options")
         product = Product.objects.create(
             name="Fruit salad",
@@ -2526,27 +2617,34 @@ class StaffApiTests(TestCase):
         category_rows = self.client.get("/api/v1/staff/categories/").data
         parent_row = next(row for row in category_rows if row["id"] == parent.pk)
         child_row = next(row for row in category_rows if row["id"] == child.pk)
+        grandchild_row = next(row for row in category_rows if row["id"] == grandchild.pk)
         self.assertEqual(parent_row["path"], "/lunch-meal")
         self.assertEqual(parent_row["total_item_count"], 1)
         self.assertEqual(child_row["path"], "/lunch-meal/sandwiches")
         self.assertEqual(child_row["item_count"], 1)
+        self.assertEqual(
+            grandchild_row["path"],
+            "/lunch-meal/sandwiches/toasted-sandwiches",
+        )
 
         created = self.client.post(
             "/api/v1/staff/products/",
             {
                 "name": "Breakfast wrap",
                 "category_id": parent.pk,
-                "category_ids": [parent.pk, child.pk, second_category.pk],
+                "category_ids": [parent.pk, child.pk, grandchild.pk, second_category.pk],
                 "price_ugx": 9000,
+                "is_menu_visible": False,
             },
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.data)
         created_product = Product.objects.get(pk=created.data["id"])
-        self.assertEqual(created_product.categories.count(), 3)
+        self.assertFalse(created_product.is_menu_visible)
+        self.assertEqual(created_product.categories.count(), 4)
         self.assertEqual(
             set(created.data["category_ids"]),
-            {parent.pk, child.pk, second_category.pk},
+            {parent.pk, child.pk, grandchild.pk, second_category.pk},
         )
         self.assertEqual(Product.objects.filter(name="Breakfast wrap").count(), 1)
 
@@ -2566,17 +2664,21 @@ class StaffApiTests(TestCase):
             {parent.pk, second_category.pk},
         )
 
-        invalid_parent = self.client.post(
+        nested_category = self.client.post(
             "/api/v1/staff/categories/",
             {
-                "name": "Too deep",
+                "name": "Cold sandwiches",
                 "slug": "too-deep",
                 "parent": child.pk,
                 "is_visible": True,
             },
             format="json",
         )
-        self.assertEqual(invalid_parent.status_code, 400, invalid_parent.data)
+        self.assertEqual(nested_category.status_code, 201, nested_category.data)
+        self.assertEqual(
+            nested_category.data["path"],
+            "/lunch-meal/sandwiches/too-deep",
+        )
 
         self.assertEqual(
             self.client.delete(f"/api/v1/staff/categories/{child.pk}/").status_code,

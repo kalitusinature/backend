@@ -333,18 +333,41 @@
                         return categories.find(function(category){return String(category.id)===String(id);});
                     }
                     function getRootCategoryId(category){
-                        return category&&category.parent_id?String(category.parent_id):category?String(category.id):'all';
+                        if(!category)return 'all';
+                        var current=category,visited=[];
+                        while(current&&current.parent_id&&visited.indexOf(String(current.id))===-1){
+                            visited.push(String(current.id));
+                            current=getCategory(current.parent_id);
+                        }
+                        return current?String(current.id):'all';
+                    }
+                    function getCategoryBranchIds(categoryId){
+                        var result=[String(categoryId)],pending=[String(categoryId)];
+                        while(pending.length){
+                            var parentId=pending.pop();
+                            categories.forEach(function(category){
+                                var id=String(category.id);
+                                if(String(category.parent_id)===parentId&&result.indexOf(id)===-1){
+                                    result.push(id);
+                                    pending.push(id);
+                                }
+                            });
+                        }
+                        return result;
+                    }
+                    function getCategoryPath(category){
+                        var parts=[],current=category,visited=[];
+                        while(current&&visited.indexOf(String(current.id))===-1){
+                            visited.push(String(current.id));
+                            parts.unshift(current.name);
+                            current=current.parent_id?getCategory(current.parent_id):null;
+                        }
+                        return parts.join(' / ');
                     }
                     function render(categoryId){
                         activeCategoryId=categoryId||activeCategoryId;
                         var grid=document.getElementById('cjProducts');
-                        var selectedCategory=getCategory(activeCategoryId);
-                        var categoryIds=[activeCategoryId];
-                        if(selectedCategory&&!selectedCategory.parent_id){
-                            categories.forEach(function(category){
-                                if(String(category.parent_id)===activeCategoryId)categoryIds.push(String(category.id));
-                            });
-                        }
+                        var categoryIds=activeCategoryId==='all'?[]:getCategoryBranchIds(activeCategoryId);
                         var list=activeCategoryId==='all'?products:products.filter(function(product){
                             var assigned=Array.isArray(product.category_ids)?product.category_ids.map(String):[];
                             return assigned.some(function(id){return categoryIds.indexOf(id)!==-1;});
@@ -384,12 +407,28 @@
                     function renderSubcategories(rootId,selectedId){
                         var subcategories=document.getElementById('cjSubcategories');
                         var root=getCategory(rootId);
-                        var children=categories.filter(function(category){return String(category.parent_id)===String(rootId);});
+                        var children=[];
+                        function appendChildren(parentId,depth,visited){
+                            categories.forEach(function(category){
+                                var id=String(category.id);
+                                if(String(category.parent_id)!==String(parentId)||visited.indexOf(id)!==-1)return;
+                                children.push({category:category,depth:depth});
+                                appendChildren(id,depth+1,visited.concat([id]));
+                            });
+                        }
+                        if(root)appendChildren(rootId,0,[String(rootId)]);
                         if(!root||!children.length){subcategories.innerHTML='';subcategories.hidden=true;return;}
-                        var options=[{id:root.id,name:'All '+root.name}].concat(children);
+                        var options=[{id:root.id,name:'All '+root.name,title:root.name}].concat(children.map(function(entry){
+                            var category=entry.category;
+                            return {
+                                id:category.id,
+                                name:(entry.depth?'— '.repeat(entry.depth):'')+category.name,
+                                title:getCategoryPath(category)
+                            };
+                        }));
                         subcategories.innerHTML=options.map(function(category){
                             var id=String(category.id);
-                            return '<button class="cj-category'+(id===String(selectedId)?' active':'')+'" type="button" data-category-id="'+escapeHtml(id)+'">'+escapeHtml(category.name)+'</button>';
+                            return '<button class="cj-category'+(id===String(selectedId)?' active':'')+'" type="button" data-category-id="'+escapeHtml(id)+'" title="'+escapeHtml(category.title)+'">'+escapeHtml(category.name)+'</button>';
                         }).join('');
                         subcategories.hidden=false;
                     }

@@ -6,8 +6,7 @@ from decimal import Decimal
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
-from django.db.models import Avg, Case, Count, IntegerField, Prefetch, Q, Value, When
-from django.db.models.functions import Coalesce
+from django.db.models import Avg, Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
@@ -28,6 +27,11 @@ from .models import (
     OrderEmailVerification,
     OrderItem,
     Product,
+)
+from .category_utils import (
+    visible_categories_queryset,
+    visible_category_from_path,
+    visible_category_ids,
 )
 from .reservation_rules import (
     BOOKED_RESERVATION_STATUSES,
@@ -210,38 +214,25 @@ class GuestCartItemDetail(GuestCartAccessMixin, APIView):
 
 class CategoryList(generics.ListAPIView):
     serializer_class = CategorySerializer
-    queryset = (
-        Category.objects.filter(is_visible=True)
-        .filter(Q(parent__isnull=True) | Q(parent__is_visible=True))
-        .select_related("parent")
-        .annotate(
-            section_order=Coalesce("parent__sort_order", "sort_order"),
-            section_name=Coalesce("parent__name", "name"),
-            hierarchy_level=Case(
-                When(parent__isnull=True, then=Value(0)),
-                default=Value(1),
-                output_field=IntegerField(),
-            ),
-        )
-        .order_by("section_order", "section_name", "hierarchy_level", "sort_order", "name")
-    )
+    queryset = Category.objects.none()
+
+    def get_queryset(self):
+        return visible_categories_queryset()
 
 
 class ProductList(generics.ListAPIView):
     serializer_class = ProductSerializer
 
     def get_queryset(self):
-        visible_categories = Category.objects.filter(is_visible=True).filter(
-            Q(parent__isnull=True) | Q(parent__is_visible=True)
+        allowed_category_ids = visible_category_ids()
+        visible_categories = Category.objects.filter(
+            pk__in=allowed_category_ids
         ).select_related("parent")
         queryset = (
             Product.objects.filter(
                 is_available=True,
-                categories__is_visible=True,
-            )
-            .filter(
-                Q(categories__parent__isnull=True)
-                | Q(categories__parent__is_visible=True)
+                is_menu_visible=True,
+                categories__in=allowed_category_ids,
             )
             .select_related("category")
             .prefetch_related(
@@ -255,21 +246,11 @@ class ProductList(generics.ListAPIView):
         )
         category = self.request.query_params.get("category")
         if category:
-            path_parts = category.strip("/").split("/")
-            if len(path_parts) == 2:
-                queryset = queryset.filter(
-                    categories__slug=path_parts[1],
-                    categories__parent__slug=path_parts[0],
-                    categories__is_visible=True,
-                    categories__parent__is_visible=True,
-                )
-            elif len(path_parts) == 1:
-                queryset = queryset.filter(
-                    categories__slug=path_parts[0],
-                    categories__is_visible=True,
-                )
-            else:
+            category_record = visible_category_from_path(category)
+            if category_record is None:
                 queryset = queryset.none()
+            else:
+                queryset = queryset.filter(categories=category_record)
         featured = self.request.query_params.get("featured")
         if featured == "true":
             queryset = queryset.filter(is_featured=True)
@@ -288,7 +269,7 @@ class OdooMenuFeed(APIView):
             RecipeIngredient,
         )
 
-        visible_categories = CategoryList.queryset.all()
+        visible_categories = visible_categories_queryset()
         main_location_id = InventoryLocation.objects.filter(
             code="MAIN", is_active=True
         ).values_list("id", flat=True).first()
@@ -307,7 +288,10 @@ class OdooMenuFeed(APIView):
             Prefetch("ingredients", queryset=recipe_ingredients)
         )
         products = list(
-            Product.objects.filter(categories__in=visible_categories)
+            Product.objects.filter(
+                is_menu_visible=True,
+                categories__in=visible_categories,
+            )
             .select_related("category")
             .prefetch_related(
                 Prefetch("categories", queryset=visible_categories),

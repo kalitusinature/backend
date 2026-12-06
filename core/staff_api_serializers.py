@@ -28,6 +28,7 @@ from .models import (
     SalesDocument,
     SalesDocumentLine,
 )
+from .category_utils import category_descendant_ids
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -353,7 +354,7 @@ class ResortConfigurationSerializer(serializers.ModelSerializer):
 
 class StaffCategorySerializer(serializers.ModelSerializer):
     parent = serializers.PrimaryKeyRelatedField(
-        queryset=Category.objects.filter(parent__isnull=True),
+        queryset=Category.objects.all(),
         allow_null=True,
         required=False,
     )
@@ -398,10 +399,10 @@ class StaffCategorySerializer(serializers.ModelSerializer):
         return count if count is not None else category.menu_items.count()
 
     def get_total_item_count(self, category):
-        if category.parent_id:
-            return self.get_item_count(category)
+        related_categories = category_descendant_ids(category.pk)
         return Product.objects.filter(
-            Q(categories=category) | Q(categories__parent=category)
+            Q(category__in=related_categories)
+            | Q(categories__in=related_categories)
         ).distinct().count()
 
     def validate_slug(self, value):
@@ -416,19 +417,22 @@ class StaffCategorySerializer(serializers.ModelSerializer):
             "parent",
             self.instance.parent if self.instance is not None else None,
         )
-        if parent and self.instance and parent.pk == self.instance.pk:
-            raise serializers.ValidationError(
-                {"parent": "A category cannot be its own parent."}
-            )
-        if (
-            self.instance
-            and self.instance.parent_id is None
-            and self.instance.children.exists()
-            and parent is not None
-        ):
-            raise serializers.ValidationError(
-                {"parent": "Move or delete subcategories before nesting this category."}
-            )
+        if parent and self.instance:
+            current_id = parent.pk
+            visited = set()
+            while current_id is not None:
+                if current_id == self.instance.pk:
+                    raise serializers.ValidationError(
+                        {"parent": "A category cannot be moved under itself or its descendants."}
+                    )
+                if current_id in visited:
+                    raise serializers.ValidationError(
+                        {"parent": "The category hierarchy is invalid."}
+                    )
+                visited.add(current_id)
+                current_id = Category.objects.filter(
+                    pk=current_id
+                ).values_list("parent_id", flat=True).first()
         return attrs
 
 
@@ -710,6 +714,7 @@ class StaffProductSerializer(serializers.ModelSerializer):
             "image_url",
             "image_file",
             "is_available",
+            "is_menu_visible",
             "is_featured",
             "sort_order",
             "created_at",
