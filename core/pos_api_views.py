@@ -34,15 +34,6 @@ class POSLineSerializer(serializers.Serializer):
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["product"].queryset = Product.objects.filter(
-            is_available=True,
-            allow_sales=True,
-            categories__in=visible_category_ids(),
-        ).distinct()
-
-
 class POSCheckoutSerializer(serializers.Serializer):
     guest_name = serializers.CharField(
         max_length=120, required=False, allow_blank=True
@@ -60,6 +51,16 @@ class POSCheckoutSerializer(serializers.Serializer):
         max_length=120, required=False, allow_blank=True
     )
     items = POSLineSerializer(many=True, allow_empty=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["items"].child.fields["product"].queryset = (
+            Product.objects.filter(
+                is_available=True,
+                allow_sales=True,
+                categories__in=visible_category_ids(),
+            ).distinct()
+        )
 
     def validate(self, attrs):
         quantities = {}

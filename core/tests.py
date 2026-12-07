@@ -23,6 +23,7 @@ from rest_framework.test import APIClient
 
 from .staff_api_serializers import ImageFileField
 from .middleware import SystemTimezoneMiddleware
+from .pos_api_views import POSCheckoutSerializer, POSLineSerializer
 from .models import (
     Category,
     ChatConversation,
@@ -131,6 +132,28 @@ class SystemTimezoneMiddlewareTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         get_cache.assert_called_once_with("system_settings.time_zone")
         set_cache.assert_called_once()
+
+
+class POSSerializerInitializationTests(SimpleTestCase):
+    @patch("core.pos_api_views.visible_category_ids")
+    def test_line_serializer_does_not_query_categories_on_initialization(
+        self,
+        visible_ids,
+    ):
+        POSLineSerializer()
+
+        visible_ids.assert_not_called()
+
+    @patch("core.pos_api_views.visible_category_ids", return_value={7})
+    def test_checkout_serializer_scopes_products_on_initialization(
+        self,
+        visible_ids,
+    ):
+        serializer = POSCheckoutSerializer()
+        product_queryset = serializer.fields["items"].child.fields["product"].queryset
+
+        visible_ids.assert_called_once_with()
+        self.assertIn("menu_item_categories", str(product_queryset.query))
 
 
 @override_settings(
