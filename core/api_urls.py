@@ -8,6 +8,13 @@ from .chat_api_views import (
     StaffChatMessages,
     StaffChatUnreadCount,
 )
+from .customer_auth_api_views import (
+    CustomerAccount,
+    CustomerLogin,
+    CustomerLogout,
+    CustomerSignup,
+    StaffLoginHandoffExchange,
+)
 from .communication_views import (
     StaffCommunicationConversations,
     StaffCommunicationDirectory,
@@ -100,6 +107,15 @@ from .review_api_views import (
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
 
 urlpatterns = [
+    path("customer/auth/signup/", CustomerSignup.as_view(), name="customer_signup"),
+    path("customer/auth/login/", CustomerLogin.as_view(), name="customer_login"),
+    path("customer/auth/logout/", CustomerLogout.as_view(), name="customer_logout"),
+    path("customer/account/", CustomerAccount.as_view(), name="customer_account"),
+    path(
+        "auth/staff-handoff/exchange/",
+        StaffLoginHandoffExchange.as_view(),
+        name="staff_login_handoff_exchange",
+    ),
     path(
         "staff/notifications/",
         StaffNotificationList.as_view(),

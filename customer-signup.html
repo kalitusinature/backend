@@ -1,0 +1,151 @@
+<t t-name="website.cj_customer_signup">
+    <t t-call="website.layout">
+        <div id="wrap" class="oe_structure oe_empty">
+            <style>
+                .cj-auth-page{min-height:75vh;background:#f4f7f6;color:#172321;font-family:Arial,Helvetica,sans-serif}
+                .cj-auth-container{width:min(520px,calc(100% - 32px));margin:54px auto 80px}
+                .cj-auth-card{padding:clamp(24px,5vw,40px);border:1px solid #e1e9e5;border-radius:16px;background:#fff;box-shadow:0 18px 48px rgba(21,40,30,.09)}
+                .cj-auth-eyebrow{color:#008b92;font-size:10px;font-weight:800;letter-spacing:1.6px}
+                .cj-auth-card h1{margin:9px 0;color:#203b38;font-family:Georgia,"Times New Roman",serif;font-size:34px;font-weight:500;letter-spacing:-.7px}
+                .cj-auth-intro{margin:0 0 24px;color:#718079;font-size:13px;line-height:1.6}
+                .cj-auth-form{display:grid;gap:15px}
+                .cj-auth-field{display:grid;gap:7px;color:#46574f;font-size:12px;font-weight:700}
+                .cj-auth-field input{width:100%;min-height:46px;padding:0 12px;border:1px solid #d6e0da;border-radius:8px;color:#243b34;background:#fff;font:inherit;font-size:14px}
+                .cj-auth-field input:focus{outline:2px solid rgba(0,139,146,.18);border-color:#008b92}
+                .cj-auth-submit{min-height:48px;margin-top:3px;border:0;border-radius:8px;color:#fff;background:#008b92;font-size:14px;font-weight:800;cursor:pointer}
+                .cj-auth-submit:hover:not(:disabled){background:#006f75}
+                .cj-auth-submit:disabled{opacity:.6;cursor:wait}
+                .cj-auth-message{min-height:20px;margin:0;color:#a63d36;font-size:12px;line-height:1.5}
+                .cj-auth-footer{margin:18px 0 0;color:#718079;font-size:12px;line-height:1.6}
+                .cj-auth-footer a{color:#007a80;font-weight:700;text-decoration:none}
+                .cj-auth-footer a:hover{text-decoration:underline}
+                .cj-auth-staff-note{margin-top:16px;padding:12px 14px;border:1px solid #e3ece5;border-radius:9px;color:#617369;background:#f7faf7;font-size:11px;line-height:1.55}
+                @media(max-width:620px){.cj-auth-container{width:calc(100% - 24px);margin:28px auto 56px}.cj-auth-card h1{font-size:30px}}
+            </style>
+            <main class="cj-auth-page">
+                <div class="cj-auth-container">
+                    <section class="cj-auth-card" aria-labelledby="cjCustomerSignupTitle">
+                        <div class="cj-auth-eyebrow">YOUR KALITUSI ACCOUNT</div>
+                        <h1 id="cjCustomerSignupTitle">Create your account</h1>
+                        <p class="cj-auth-intro">Save your contact details to make checkout and cottage requests quicker. You can still continue as a guest.</p>
+                        <form class="cj-auth-form" id="cjCustomerSignupForm">
+                            <label class="cj-auth-field">Full name
+                                <input name="name" type="text" maxlength="120" autocomplete="name" required="required" placeholder="Your full name"/>
+                            </label>
+                            <label class="cj-auth-field">Email address
+                                <input name="email" type="email" maxlength="254" autocomplete="email" required="required" placeholder="you@example.com"/>
+                            </label>
+                            <label class="cj-auth-field">Phone number
+                                <input name="phone" type="tel" maxlength="40" autocomplete="tel" required="required" placeholder="+256 700 000 000"/>
+                            </label>
+                            <label class="cj-auth-field">Password
+                                <input name="password" type="password" minlength="8" autocomplete="new-password" required="required" placeholder="Create a password"/>
+                            </label>
+                            <label class="cj-auth-field">Confirm password
+                                <input name="password_confirmation" type="password" minlength="8" autocomplete="new-password" required="required" placeholder="Enter your password again"/>
+                            </label>
+                            <p class="cj-auth-message" id="cjCustomerSignupMessage" role="status" aria-live="polite"></p>
+                            <button class="cj-auth-submit" type="submit">Create account</button>
+                        </form>
+                        <p class="cj-auth-footer">Already have an account? <a id="cjCustomerLoginLink" href="/customer-login">Sign in</a></p>
+                        <div class="cj-auth-staff-note">Staff access is created by a Kalitusi administrator. Use your existing staff credentials on the sign-in page.</div>
+                    </section>
+                </div>
+            </main>
+            <script>
+                (function(){
+                    var form=document.getElementById('cjCustomerSignupForm');
+                    var message=document.getElementById('cjCustomerSignupMessage');
+                    var button=form.querySelector('button[type="submit"]');
+                    var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                    var loginLink=document.getElementById('cjCustomerLoginLink');
+                    var next=new URLSearchParams(window.location.search).get('next');
+                    if(next)loginLink.href='/customer-login?next='+encodeURIComponent(next);
+
+                    function getReturnPath(){
+                        if(!next)return '/menu';
+                        try{
+                            var target=new URL(next,window.location.origin);
+                            return target.origin===window.location.origin?target.pathname+target.search+target.hash:'/menu';
+                        }catch(error){
+                            return '/menu';
+                        }
+                    }
+
+                    function completeSignIn(data){
+                        if(data&amp;&amp;data.account_type==='staff'){
+                            if(!data.staff_portal_url||!data.staff_handoff_code)throw new Error('The staff portal sign-in could not be started. Contact an administrator.');
+                            var portal=new URL(data.staff_portal_url);
+                            if(portal.protocol!=='https:'&amp;&amp;portal.hostname!=='localhost'&amp;&amp;portal.hostname!=='127.0.0.1')throw new Error('The staff portal URL is not secure.');
+                            portal.hash='staff-login='+data.staff_handoff_code;
+                            window.location.assign(portal.href);
+                            return;
+                        }
+                        if(!data||data.account_type!=='customer'||!data.token||!data.profile)throw new Error('The account service returned an invalid response.');
+                        try{
+                            localStorage.setItem('cjCustomerToken',data.token);
+                            localStorage.setItem('cjCustomerProfile',JSON.stringify(data.profile));
+                        }catch(error){
+                            throw new Error('Enable browser storage to save your Kalitusi account details.');
+                        }
+                        window.location.assign(getReturnPath());
+                    }
+
+                    async function submitLogin(email,password){
+                        var response=await fetch(apiBase+'/customer/auth/login/',{
+                            method:'POST',
+                            headers:{Accept:'application/json','Content-Type':'application/json'},
+                            body:JSON.stringify({identifier:email,password:password})
+                        });
+                        if(!response.ok)return false;
+                        var data=await response.json();
+                        completeSignIn(data);
+                        return true;
+                    }
+
+                    form.addEventListener('submit',async function(event){
+                        event.preventDefault();
+                        if(!form.reportValidity()||button.disabled)return;
+                        var password=form.elements.password.value;
+                        if(password!==form.elements.password_confirmation.value){
+                            message.textContent='The passwords do not match.';
+                            form.elements.password_confirmation.focus();
+                            return;
+                        }
+                        button.disabled=true;
+                        message.textContent='Creating your account…';
+                        var email=form.elements.email.value.trim();
+                        try{
+                            var response=await fetch(apiBase+'/customer/auth/signup/',{
+                                method:'POST',
+                                headers:{Accept:'application/json','Content-Type':'application/json'},
+                                body:JSON.stringify({
+                                    name:form.elements.name.value.trim(),
+                                    email:email,
+                                    phone:form.elements.phone.value.trim(),
+                                    password:password
+                                })
+                            });
+                            var data=await response.json().catch(function(){return {};});
+                            if(response.status===409){
+                                if(await submitLogin(email,password))return;
+                                throw new Error('An account already uses this email. Sign in with your existing password instead.');
+                            }
+                            if(!response.ok){
+                                var details=Object.keys(data).map(function(key){
+                                    var value=data[key];
+                                    return Array.isArray(value)?value.join(' '):typeof value==='string'?value:'';
+                                }).filter(Boolean);
+                                throw new Error(details.join(' ')||'Could not create your account. Check your details and try again.');
+                            }
+                            completeSignIn(data);
+                        }catch(error){
+                            message.textContent=error instanceof Error?error.message:'Could not create your account. Check your connection and try again.';
+                            button.disabled=false;
+                        }
+                    });
+                })();
+            </script>
+        </div>
+    </t>
+</t>

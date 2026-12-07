@@ -171,7 +171,7 @@
                         return data;
                     }
                     function renderMessages(messages){
-                        var atBottom=list.scrollHeight-list.scrollTop-list.clientHeight<50;
+                        var atBottom=list.scrollHeight-list.scrollTop-list.clientHeight&lt;50;
                         list.replaceChildren();
                         if(!messages.length){var welcome=document.createElement('p');welcome.className='cj-support-bubble';welcome.textContent='Hello! Send us a message and our team will reply here.';list.appendChild(welcome);}
                         messages.forEach(function(message){
@@ -266,6 +266,7 @@
                     });
                 })();
             </script>
+            <t t-call="website.cj_customer_account"/>
         </div>
     </t>
 </t>
