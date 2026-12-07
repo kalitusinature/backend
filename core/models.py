@@ -503,6 +503,31 @@ class SupportTicket(models.Model):
         return f"Ticket #{self.pk}: {self.subject}"
 
 
+class ServiceInquiry(models.Model):
+    class ServiceType(models.TextChoices):
+        ART_CRAFTS = "art-crafts", "Art & Crafts"
+        NIGHT_CAMPING = "night-camping", "Night Camping"
+        OUTSIDE_CATERING = "outside-catering", "Outside Catering"
+        FORT_PORTAL_TOURS = "fort-portal-tours", "Fort Portal Tours"
+
+    service_type = models.CharField(
+        max_length=32,
+        choices=ServiceType.choices,
+        db_index=True,
+    )
+    name = models.CharField(max_length=120)
+    email = models.EmailField()
+    phone = models.CharField(max_length=40, blank=True)
+    message = models.TextField(max_length=5000)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.get_service_type_display()} inquiry #{self.pk}"
+
+
 class LodgeReservation(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending Review"

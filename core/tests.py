@@ -49,6 +49,7 @@ from .models import (
     ResortConfiguration,
     SalesDocument,
     SalesDocumentLine,
+    ServiceInquiry,
     StaffProfile,
     StaffPushSubscription,
     StaffReservationRead,
@@ -4531,6 +4532,118 @@ class SupportTicketApiTests(TestCase):
             staff_response.data["results"][0]["message"],
             self.payload["message"],
         )
+
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+)
+class ServiceInquiryApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.payload = {
+            "service_type": ServiceInquiry.ServiceType.FORT_PORTAL_TOURS,
+            "name": "Tour Guest",
+            "email": "tourist@example.com",
+            "phone": "+256700000000",
+            "message": "Please share tour options.",
+        }
+
+    def test_public_submission_saves_typed_inquiry(self):
+        response = self.client.post(
+            "/api/v1/service-inquiries/",
+            self.payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        inquiry = ServiceInquiry.objects.get()
+        self.assertEqual(inquiry.service_type, self.payload["service_type"])
+        self.assertEqual(inquiry.name, self.payload["name"])
+        self.assertEqual(response.data["id"], inquiry.pk)
+
+    def test_public_submission_rejects_unknown_service_type(self):
+        response = self.client.post(
+            "/api/v1/service-inquiries/",
+            {**self.payload, "service_type": "unknown-service"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("service_type", response.data)
+        self.assertFalse(ServiceInquiry.objects.exists())
+
+    def test_staff_inbox_filters_by_type_and_requires_page_access(self):
+        matching = ServiceInquiry.objects.create(**self.payload)
+        ServiceInquiry.objects.create(
+            **{
+                **self.payload,
+                "service_type": ServiceInquiry.ServiceType.NIGHT_CAMPING,
+                "email": "camping@example.com",
+            }
+        )
+        anonymous_response = self.client.get("/api/v1/staff/service-inquiries/")
+
+        employee_group, _ = Group.objects.get_or_create(name="Employee")
+        employee = get_user_model().objects.create_user(
+            username="inquiry-employee",
+            password="staff-password",
+            is_staff=True,
+        )
+        employee.groups.add(employee_group)
+        employee_token = Token.objects.create(user=employee)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {employee_token.key}"
+        )
+        unauthorized_response = self.client.get(
+            "/api/v1/staff/service-inquiries/"
+        )
+
+        admin_group, _ = Group.objects.get_or_create(name="Admin")
+        admin = get_user_model().objects.create_user(
+            username="inquiry-admin",
+            password="staff-password",
+            is_staff=True,
+        )
+        admin.groups.add(admin_group)
+        admin_token = Token.objects.create(user=admin)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {admin_token.key}")
+        staff_response = self.client.get(
+            "/api/v1/staff/service-inquiries/",
+            {"service_type": ServiceInquiry.ServiceType.FORT_PORTAL_TOURS},
+        )
+
+        self.assertEqual(anonymous_response.status_code, 401)
+        self.assertEqual(unauthorized_response.status_code, 403)
+        self.assertEqual(staff_response.status_code, 200)
+        self.assertEqual(staff_response.data["count"], 1)
+        self.assertEqual(staff_response.data["results"][0]["id"], matching.pk)
+        self.assertEqual(
+            staff_response.data["results"][0]["service_type_label"],
+            "Fort Portal Tours",
+        )
+
+    def test_staff_inbox_rejects_unknown_service_filter(self):
+        admin_group, _ = Group.objects.get_or_create(name="Admin")
+        admin = get_user_model().objects.create_user(
+            username="inquiry-filter-admin",
+            password="staff-password",
+            is_staff=True,
+        )
+        admin.groups.add(admin_group)
+        token = Token.objects.create(user=admin)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+
+        response = self.client.get(
+            "/api/v1/staff/service-inquiries/",
+            {"service_type": "unknown-service"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("service_type", response.data)
 
 
 @override_settings(

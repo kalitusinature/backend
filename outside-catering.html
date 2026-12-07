@@ -1,0 +1,95 @@
+<t t-name="website.outside-catering">
+    <t t-call="website.layout">
+        <div id="wrap" class="oe_structure oe_empty">
+            <section class="s_title pt64 pb32 o_colored_level" data-snippet="s_title" data-name="Outside Catering Title">
+                <div class="container s_allow_columns">
+                    <h1>Outside Catering by Kalitusi</h1>
+                    <p class="lead">Bring Kalitusi catering to your event or gathering beyond the resort.</p>
+                </div>
+            </section>
+            <section class="s_text_image pt32 pb32 o_colored_level" data-snippet="s_text_image" data-name="Outside Catering Service">
+                <div class="container">
+                    <div class="row align-items-center">
+                        <div class="col-lg-6">
+                            <img src="/web/image/website.landscape_md_1" class="img img-fluid rounded" alt="Outside catering by Kalitusi" loading="lazy"/>
+                        </div>
+                        <div class="col-lg-6 s_allow_columns">
+                            <h2>Catering for your occasion</h2>
+                            <p>Kalitusi offers outside catering for events and gatherings. Contact us to discuss your occasion and catering needs.</p>
+                            <p><a class="btn btn-primary o_translate_inline" href="#service-inquiry-form">Enquire About Catering</a></p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            <section id="service-inquiry-form" class="s_text_block pt32 pb64 o_colored_level" data-snippet="s_text_block" data-name="Outside Catering Inquiry Form">
+                <div class="container s_allow_columns">
+                    <h2>Enquire About Outside Catering</h2>
+                    <p>Tell us about your event and catering needs. The Kalitusi team will follow up with you.</p>
+                    <form id="serviceInquiryForm">
+                        <input type="hidden" name="service_type" value="outside-catering"/>
+                        <div class="row">
+                            <div class="col-lg-6 mb-3">
+                                <label class="form-label" for="serviceInquiryName">Your name</label>
+                                <input class="form-control" id="serviceInquiryName" name="name" type="text" maxlength="120" autocomplete="name" required="required"/>
+                            </div>
+                            <div class="col-lg-6 mb-3">
+                                <label class="form-label" for="serviceInquiryEmail">Email address</label>
+                                <input class="form-control" id="serviceInquiryEmail" name="email" type="email" maxlength="254" autocomplete="email" required="required"/>
+                            </div>
+                            <div class="col-lg-12 mb-3">
+                                <label class="form-label" for="serviceInquiryPhone">Phone number (optional)</label>
+                                <input class="form-control" id="serviceInquiryPhone" name="phone" type="tel" maxlength="40" autocomplete="tel"/>
+                            </div>
+                            <div class="col-lg-12 mb-3">
+                                <label class="form-label" for="serviceInquiryMessage">Tell us about your event</label>
+                                <textarea class="form-control" id="serviceInquiryMessage" name="message" rows="5" maxlength="5000" required="required"></textarea>
+                            </div>
+                        </div>
+                        <button class="btn btn-primary o_translate_inline" type="submit">Send Inquiry</button>
+                        <p id="serviceInquiryStatus" class="mt-3" role="status" aria-live="polite"></p>
+                    </form>
+                </div>
+            </section>
+            <script>
+                (function(){
+                    var form=document.getElementById('serviceInquiryForm');
+                    if(!form)return;
+                    var status=document.getElementById('serviceInquiryStatus');
+                    var button=form.querySelector('button[type="submit"]');
+                    var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                    form.addEventListener('submit',async function(event){
+                        event.preventDefault();
+                        if(button.disabled)return;
+                        button.disabled=true;
+                        status.textContent='Sending your inquiry…';
+                        status.className='mt-3';
+                        var payload={
+                            service_type:form.querySelector('[name="service_type"]').value,
+                            name:form.querySelector('[name="name"]').value.trim(),
+                            email:form.querySelector('[name="email"]').value.trim(),
+                            phone:form.querySelector('[name="phone"]').value.trim(),
+                            message:form.querySelector('[name="message"]').value.trim()
+                        };
+                        try{
+                            var response=await fetch(apiBase+'/service-inquiries/',{
+                                method:'POST',
+                                headers:{'Accept':'application/json','Content-Type':'application/json'},
+                                body:JSON.stringify(payload)
+                            });
+                            var data=await response.json().catch(function(){return {};});
+                            if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'We could not send your inquiry. Please try again.');
+                            form.reset();
+                            status.textContent='Thank you. Your inquiry has been sent to Kalitusi.';
+                            status.className='mt-3 text-success';
+                        }catch(error){
+                            status.textContent=error instanceof Error?error.message:'We could not send your inquiry. Please try again.';
+                            status.className='mt-3 text-danger';
+                        }finally{
+                            button.disabled=false;
+                        }
+                    });
+                })();
+            </script>
+        </div>
+    </t>
+</t>

@@ -97,6 +97,7 @@ from .review_api_views import (
     ProductReviewListCreate,
     ReviewAccessView,
 )
+from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
 
 urlpatterns = [
     path(
@@ -306,6 +307,11 @@ urlpatterns = [
         name="api_support_tickets",
     ),
     path(
+        "service-inquiries/",
+        ServiceInquiryCreate.as_view(),
+        name="api_service_inquiries",
+    ),
+    path(
         "chats/request-code/",
         ChatCodeRequest.as_view(),
         name="api_chat_code_request",
@@ -389,6 +395,11 @@ urlpatterns = [
         "staff/support-tickets/",
         StaffSupportTicketList.as_view(),
         name="staff_api_support_tickets",
+    ),
+    path(
+        "staff/service-inquiries/",
+        StaffServiceInquiryList.as_view(),
+        name="staff_api_service_inquiries",
     ),
     path(
         "staff/orders/<int:pk>/",

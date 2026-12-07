@@ -11,6 +11,7 @@ from .models import (
     Payment,
     PaymentReceipt,
     Product,
+    ServiceInquiry,
     SupportTicket,
 )
 
@@ -114,6 +115,15 @@ class LodgeReservationAdmin(admin.ModelAdmin):
     search_fields = ("reference", "guest_name", "phone", "email", "lodge__name")
     readonly_fields = ("reference", "total_due_ugx", "created_at")
     date_hierarchy = "check_in"
+
+
+@admin.register(ServiceInquiry)
+class ServiceInquiryAdmin(admin.ModelAdmin):
+    list_display = ("created_at", "service_type", "name", "email", "phone")
+    list_filter = ("service_type", "created_at")
+    search_fields = ("name", "email", "phone", "message")
+    readonly_fields = ("created_at",)
+    date_hierarchy = "created_at"
 
 
 @admin.register(Payment)

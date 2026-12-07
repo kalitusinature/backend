@@ -190,6 +190,7 @@ REST_FRAMEWORK = {
         "chat_code_verify": "20/hour",
         "chat_messages": "60/hour",
         "support_ticket_create": "10/hour",
+        "service_inquiry_create": "10/hour",
         "review_create": "20/hour",
         "reservation_create": "10/hour",
         "staff_login": "10/hour",

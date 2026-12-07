@@ -332,12 +332,20 @@
                     function getCategory(id){
                         return categories.find(function(category){return String(category.id)===String(id);});
                     }
-                    function getRootCategoryId(category){
+                    function isMenuContainer(category){
+                        return Boolean(category&&!category.parent_id&&(
+                            String(category.slug||'').trim().toLowerCase()==='menu'||
+                            String(category.name||'').trim().toLowerCase()==='menu'
+                        ));
+                    }
+                    function getNavigationCategoryId(category){
                         if(!category)return 'all';
                         var current=category,visited=[];
                         while(current&&current.parent_id&&visited.indexOf(String(current.id))===-1){
                             visited.push(String(current.id));
-                            current=getCategory(current.parent_id);
+                            var parent=getCategory(current.parent_id);
+                            if(isMenuContainer(parent))return String(current.id);
+                            current=parent;
                         }
                         return current?String(current.id):'all';
                     }
@@ -388,7 +396,7 @@
                     function selectCategory(categoryId){
                         activeCategoryId=categoryId;
                         var selectedCategory=getCategory(categoryId);
-                        var rootId=getRootCategoryId(selectedCategory);
+                        var rootId=getNavigationCategoryId(selectedCategory);
                         document.querySelectorAll('#cjCategories .cj-category').forEach(function(button){
                             button.classList.toggle('active',button.dataset.categoryId===rootId||(categoryId==='all'&&button.dataset.categoryId==='all'));
                         });
@@ -396,11 +404,21 @@
                         render(categoryId);
                     }
                     function renderCategories(){
-                        var mainCategories=categories.filter(function(category){return !category.parent_id;});
+                        var mainCategories=[];
+                        categories.forEach(function(category){
+                            if(category.parent_id)return;
+                            if(isMenuContainer(category)){
+                                categories.forEach(function(child){
+                                    if(String(child.parent_id)===String(category.id))mainCategories.push(child);
+                                });
+                            }else{
+                                mainCategories.push(category);
+                            }
+                        });
                         var options=[{id:'all',name:'All'}].concat(mainCategories);
                         document.getElementById('cjCategories').innerHTML=options.map(function(category,index){
                             var id=String(category.id);
-                            var active=index===0?activeCategoryId==='all':getRootCategoryId(getCategory(activeCategoryId))===id;
+                            var active=index===0?activeCategoryId==='all':getNavigationCategoryId(getCategory(activeCategoryId))===id;
                             return '<button class="cj-category'+(active?' active':'')+'" type="button" data-category-id="'+escapeHtml(id)+'">'+escapeHtml(category.name)+'</button>';
                         }).join('');
                     }
