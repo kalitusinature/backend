@@ -21,9 +21,10 @@ from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
-from .staff_api_serializers import ImageFileField
+from .api_views import OdooMenuFeed, OdooMenuRateThrottle
 from .middleware import SystemTimezoneMiddleware
 from .pos_api_views import POSCheckoutSerializer, POSLineSerializer
+from .staff_api_serializers import ImageFileField
 from .models import (
     Category,
     ChatConversation,
@@ -154,6 +155,32 @@ class POSSerializerInitializationTests(SimpleTestCase):
 
         visible_ids.assert_called_once_with()
         self.assertIn("menu_item_categories", str(product_queryset.query))
+
+
+class OdooMenuRateThrottleTests(SimpleTestCase):
+    @patch(
+        "core.api_views.AnonRateThrottle.allow_request",
+        side_effect=RedisError("cache unavailable"),
+    )
+    def test_redis_failure_does_not_block_menu_feed(self, allow_request):
+        request = RequestFactory().get("/api/v1/odoo/menu/")
+
+        self.assertTrue(
+            OdooMenuRateThrottle().allow_request(request, OdooMenuFeed())
+        )
+        allow_request.assert_called_once()
+
+    @patch("core.api_views.AnonRateThrottle.allow_request", return_value=False)
+    def test_menu_feed_retains_throttle_when_cache_is_available(self, allow_request):
+        request = RequestFactory().get("/api/v1/odoo/menu/")
+
+        self.assertFalse(
+            OdooMenuRateThrottle().allow_request(request, OdooMenuFeed())
+        )
+        allow_request.assert_called_once()
+
+    def test_menu_feed_uses_cache_resilient_throttle(self):
+        self.assertEqual(OdooMenuFeed.throttle_classes, (OdooMenuRateThrottle,))
 
 
 @override_settings(

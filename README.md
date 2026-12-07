@@ -44,7 +44,7 @@ Django migrations creates tables but does not copy catalog or order data.
 2. Set `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_EMAIL`, and `DJANGO_SUPERUSER_PASSWORD` in the Render service environment. Use a unique, strong password. The startup command creates this initial admin only when the username does not already exist.
 3. Set `CLOUDINARY_NAME`, `CLOUDINARY_KEY`, and `CLOUDINARY_SECRET` in the
    Render service environment using values from your Cloudinary API settings.
-4. Create an Upstash Redis database. In its connection instructions, use the Redis protocol connection URL with TLS (`rediss://`), not the REST URL or REST token.
+4. Create an Upstash Redis database. In its connection instructions, use the Redis protocol connection URL with TLS (`rediss://`), not the REST URL or REST token. The Redis user must have read/write permissions for the commands Django uses for caching and API throttling, including `GET` and `SET`.
 5. Add that URL as the private `REDIS_URL` environment variable on the Render backend service. Keep it secret.
 6. Deploy. Render provisions PostgreSQL, runs migrations, collects static files, bootstraps the initial admin, and starts Daphne for HTTP and WebSocket traffic. The backend requires `REDIS_URL` when `DEBUG` is false.
    In production, the same Redis connection also backs Django's cache: staff product lists and the POS catalog are cached per staff account for 120 seconds, and product/category edits invalidate those cached catalogs.

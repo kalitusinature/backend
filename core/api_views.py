@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import secrets
 from calendar import monthrange
 from datetime import date, datetime, timedelta
@@ -10,11 +11,12 @@ from django.db.models import Avg, Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
+from redis.exceptions import RedisError
 from rest_framework import generics, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .models import (
@@ -64,6 +66,7 @@ from .serializers import (
 )
 
 ORDER_TRACKING_RETENTION = timedelta(days=2)
+logger = logging.getLogger(__name__)
 
 
 class GuestCartAccessMixin:
@@ -257,8 +260,20 @@ class ProductList(generics.ListAPIView):
         return queryset
 
 
+class OdooMenuRateThrottle(AnonRateThrottle):
+    def allow_request(self, request, view):
+        try:
+            return super().allow_request(request, view)
+        except RedisError:
+            logger.exception(
+                "Could not check the Odoo menu rate limit; allowing this request."
+            )
+            return True
+
+
 class OdooMenuFeed(APIView):
     permission_classes = (AllowAny,)
+    throttle_classes = (OdooMenuRateThrottle,)
 
     def get(self, request, *args, **kwargs):
         from purchasing.models import (
