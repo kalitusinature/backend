@@ -12,14 +12,17 @@ from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.http import HttpResponse
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from redis.exceptions import RedisError
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
 from .staff_api_serializers import ImageFileField
+from .middleware import SystemTimezoneMiddleware
 from .models import (
     Category,
     ChatConversation,
@@ -90,6 +93,44 @@ class ImageFileFieldLimitTests(SimpleTestCase):
 
         with self.assertRaises(ValidationError):
             ImageFileField().run_validation(image)
+
+
+class SystemTimezoneMiddlewareTests(SimpleTestCase):
+    def setUp(self):
+        self.request = RequestFactory().get("/health/")
+        self.middleware = SystemTimezoneMiddleware(
+            lambda request: HttpResponse("ok")
+        )
+
+    @patch("core.middleware.cache.get", side_effect=RedisError("cache unavailable"))
+    @patch("core.middleware.ResortConfiguration.objects.filter")
+    def test_cache_read_failure_uses_default_timezone(
+        self,
+        filter_config,
+        get_cache,
+    ):
+        response = self.middleware(self.request)
+
+        self.assertEqual(response.status_code, 200)
+        get_cache.assert_called_once_with("system_settings.time_zone")
+        filter_config.assert_not_called()
+
+    @patch("core.middleware.cache.set", side_effect=RedisError("cache unavailable"))
+    @patch("core.middleware.cache.get", return_value=None)
+    @patch("core.middleware.ResortConfiguration.objects.filter")
+    def test_cache_write_failure_does_not_fail_request(
+        self,
+        filter_config,
+        get_cache,
+        set_cache,
+    ):
+        filter_config.return_value.values_list.return_value.first.return_value = None
+
+        response = self.middleware(self.request)
+
+        self.assertEqual(response.status_code, 200)
+        get_cache.assert_called_once_with("system_settings.time_zone")
+        set_cache.assert_called_once()
 
 
 @override_settings(
