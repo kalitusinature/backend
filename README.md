@@ -47,6 +47,7 @@ Django migrations creates tables but does not copy catalog or order data.
 4. Create an Upstash Redis database. In its connection instructions, use the Redis protocol connection URL with TLS (`rediss://`), not the REST URL or REST token.
 5. Add that URL as the private `REDIS_URL` environment variable on the Render backend service. Keep it secret.
 6. Deploy. Render provisions PostgreSQL, runs migrations, collects static files, bootstraps the initial admin, and starts Daphne for HTTP and WebSocket traffic. The backend requires `REDIS_URL` when `DEBUG` is false.
+   In production, the same Redis connection also backs Django's cache: staff product lists and the POS catalog are cached per staff account for 120 seconds, and product/category edits invalidate those cached catalogs.
 7. Active staff login accounts can use Messages without an employee-record link. When a login is linked to an employee record, the directory shows the employee name and department; otherwise it shows the account name and username.
 8. Open `/staff/` on the deployed service and add menu categories, products, and lodge/cottage inventory.
 9. Add the final Render service origin to `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` if it differs from the value in `render.yaml`.

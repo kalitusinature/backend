@@ -13,6 +13,11 @@ from .email_notifications import (
 )
 from .models import Category, Order, OrderItem, Payment, Product
 from .category_utils import visible_category_ids
+from .catalog_cache import (
+    product_catalog_cache_key,
+    read_product_catalog_cache,
+    store_product_catalog_cache,
+)
 from .order_inventory import deduct_order_inventory_once
 from .payment_api_views import create_payment_receipt
 from .staff_api_serializers import (
@@ -76,6 +81,11 @@ class POSCheckoutSerializer(serializers.Serializer):
 
 class StaffPOSCatalog(StaffApiMixin, APIView):
     def get(self, request):
+        cache_key = product_catalog_cache_key(request, "staff-pos-catalog")
+        cached_data = read_product_catalog_cache(cache_key)
+        if cached_data is not None:
+            return Response(cached_data)
+
         allowed_category_ids = visible_category_ids()
         visible_categories = Category.objects.filter(
             pk__in=allowed_category_ids
@@ -119,11 +129,9 @@ class StaffPOSCatalog(StaffApiMixin, APIView):
                     "barcode": product.barcode,
                 }
             )
-        return Response(
-            {
-                "products": product_rows
-            }
-        )
+        response_data = {"products": product_rows}
+        store_product_catalog_cache(cache_key, response_data)
+        return Response(response_data)
 
 
 class StaffPOSCheckout(StaffApiMixin, APIView):

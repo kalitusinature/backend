@@ -3553,6 +3553,49 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("category", response.data)
 
+    def test_staff_product_catalog_uses_cache_and_invalidates_after_edit(self):
+        self.login_as_staff()
+        path = "/api/v1/staff/products/"
+
+        first_response = self.client.get(path)
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(first_response.data[0]["price_ugx"], 5000)
+        with patch(
+            "core.staff_api_views.StaffProductListCreate.get_queryset",
+            side_effect=AssertionError("Expected the cached product response."),
+        ):
+            cached_response = self.client.get(path)
+        self.assertEqual(cached_response.status_code, 200)
+        self.assertEqual(cached_response.data, first_response.data)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            update_response = self.client.patch(
+                f"{path}{self.product.pk}/",
+                {"price_ugx": 8000},
+                format="json",
+            )
+        self.assertEqual(update_response.status_code, 200)
+
+        refreshed_response = self.client.get(path)
+        self.assertEqual(refreshed_response.status_code, 200)
+        self.assertEqual(refreshed_response.data[0]["price_ugx"], 8000)
+
+    def test_staff_pos_catalog_uses_cached_product_data(self):
+        self.login_as_staff()
+        path = "/api/v1/staff/pos/catalog/"
+
+        first_response = self.client.get(path)
+
+        self.assertEqual(first_response.status_code, 200)
+        with patch(
+            "core.pos_api_views.visible_category_ids",
+            side_effect=AssertionError("Expected the cached POS catalog."),
+        ):
+            cached_response = self.client.get(path)
+        self.assertEqual(cached_response.status_code, 200)
+        self.assertEqual(cached_response.data, first_response.data)
+
     def test_staff_can_upload_product_image_for_public_menu(self):
         self.login_as_staff()
         with (

@@ -48,6 +48,12 @@ from .models import (
     SystemSettingsAuditLog,
 )
 from .category_utils import category_descendant_ids
+from .catalog_cache import (
+    invalidate_product_catalog_cache,
+    product_catalog_cache_key,
+    read_product_catalog_cache,
+    store_product_catalog_cache,
+)
 from .order_inventory import deduct_order_inventory_once
 from .page_access import (
     PAGE_ACCESS_IDS,
@@ -1072,6 +1078,21 @@ class StaffProductListCreate(StaffApiMixin, generics.ListCreateAPIView):
     )
     serializer_class = StaffProductSerializer
 
+    def list(self, request, *args, **kwargs):
+        cache_key = product_catalog_cache_key(request, "staff-products")
+        cached_data = read_product_catalog_cache(cache_key)
+        if cached_data is not None:
+            return Response(cached_data)
+
+        response = super().list(request, *args, **kwargs)
+        if response.status_code == status.HTTP_200_OK:
+            store_product_catalog_cache(cache_key, response.data)
+        return response
+
+    def perform_create(self, serializer):
+        serializer.save()
+        transaction.on_commit(invalidate_product_catalog_cache)
+
     def get_queryset(self):
         queryset = super().get_queryset()
         category_id = self.request.query_params.get("category")
@@ -1141,6 +1162,10 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
     serializer_class = StaffProductSerializer
     http_method_names = ("get", "patch", "put", "delete", "options", "head")
 
+    def perform_update(self, serializer):
+        serializer.save()
+        transaction.on_commit(invalidate_product_catalog_cache)
+
     @transaction.atomic
     def perform_destroy(self, instance):
         active_orders = OrderItem.objects.filter(
@@ -1171,6 +1196,7 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
 
         public_id = instance.image_public_id
         instance.delete()
+        transaction.on_commit(invalidate_product_catalog_cache)
         if public_id:
             transaction.on_commit(
                 lambda public_id=public_id: _delete_cloudinary_image(public_id)
@@ -1183,11 +1209,19 @@ class StaffCategoryListCreate(StaffApiMixin, generics.ListCreateAPIView):
     )
     serializer_class = StaffCategorySerializer
 
+    def perform_create(self, serializer):
+        serializer.save()
+        transaction.on_commit(invalidate_product_catalog_cache)
+
 
 class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Category.objects.select_related("parent")
     serializer_class = StaffCategorySerializer
     http_method_names = ("get", "patch", "put", "delete", "options", "head")
+
+    def perform_update(self, serializer):
+        serializer.save()
+        transaction.on_commit(invalidate_product_catalog_cache)
 
     @transaction.atomic
     def perform_destroy(self, instance):
@@ -1225,6 +1259,7 @@ class StaffCategoryDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
         ):
             Category.objects.filter(pk=category_id).delete()
         instance.delete()
+        transaction.on_commit(invalidate_product_catalog_cache)
 
 
 class StaffLodgeListCreate(StaffApiMixin, generics.ListCreateAPIView):
