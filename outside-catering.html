@@ -16,16 +16,21 @@
                         <div class="col-lg-6 s_allow_columns">
                             <h2>Catering for your occasion</h2>
                             <p>Kalitusi offers outside catering for events and gatherings. Contact us to discuss your occasion and catering needs.</p>
-                            <p><a class="btn btn-primary o_translate_inline" href="#service-inquiry-form">Enquire About Catering</a></p>
+                            <p><a class="btn btn-primary o_translate_inline" href="#service-inquiry-form" data-bs-toggle="modal" data-bs-target="#service-inquiry-form">Enquire About Catering</a></p>
                         </div>
                     </div>
                 </div>
             </section>
-            <section id="service-inquiry-form" class="s_text_block pt32 pb64 o_colored_level" data-snippet="s_text_block" data-name="Outside Catering Inquiry Form">
-                <div class="container s_allow_columns">
-                    <h2>Enquire About Outside Catering</h2>
-                    <p>Tell us about your event and catering needs. The Kalitusi team will follow up with you.</p>
-                    <form id="serviceInquiryForm">
+            <div id="service-inquiry-form" class="modal fade" tabindex="-1" aria-labelledby="serviceInquiryModalLabel" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered modal-lg">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 class="modal-title fs-5" id="serviceInquiryModalLabel">Enquire About Outside Catering</h2>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"/>
+                        </div>
+                        <div class="modal-body">
+                            <p>Tell us about your event and catering needs. The Kalitusi team will follow up with you.</p>
+                            <form id="serviceInquiryForm">
                         <input type="hidden" name="service_type" value="outside-catering"/>
                         <div class="row">
                             <div class="col-lg-6 mb-3">
@@ -45,11 +50,13 @@
                                 <textarea class="form-control" id="serviceInquiryMessage" name="message" rows="5" maxlength="5000" required="required"></textarea>
                             </div>
                         </div>
-                        <button class="btn btn-primary o_translate_inline" type="submit">Send Inquiry</button>
-                        <p id="serviceInquiryStatus" class="mt-3" role="status" aria-live="polite"></p>
-                    </form>
+                                <button class="btn btn-primary o_translate_inline" type="submit">Send Inquiry</button>
+                                <p id="serviceInquiryStatus" class="mt-3" role="status" aria-live="polite"></p>
+                            </form>
+                        </div>
+                    </div>
                 </div>
-            </section>
+            </div>
             <script>
                 (function(){
                     var form=document.getElementById('serviceInquiryForm');
@@ -57,6 +64,10 @@
                     var status=document.getElementById('serviceInquiryStatus');
                     var button=form.querySelector('button[type="submit"]');
                     var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                    var modalElement=document.getElementById('service-inquiry-form');
+                    if(window.location.hash==='#service-inquiry-form'&amp;&amp;window.bootstrap&amp;&amp;window.bootstrap.Modal){
+                        window.bootstrap.Modal.getOrCreateInstance(modalElement).show();
+                    }
                     form.addEventListener('submit',async function(event){
                         event.preventDefault();
                         if(button.disabled)return;
