@@ -246,6 +246,8 @@ class PublicOrderingApiTests(TestCase):
         response = self.client.get("/api/v1/odoo/menu/")
 
         self.assertEqual(response.status_code, 200)
+        category_ids = [row["id"] for row in response.data["categories"]]
+        self.assertEqual(len(category_ids), len(set(category_ids)))
         category = next(
             row for row in response.data["categories"] if row["id"] == child.pk
         )
@@ -267,6 +269,7 @@ class PublicOrderingApiTests(TestCase):
             product["category_ids"],
             [self.category.pk, child.pk, grandchild.pk],
         )
+        self.assertNotIn("categories", product)
 
         balance.quantity_on_hand = 0
         balance.save(update_fields=("quantity_on_hand",))

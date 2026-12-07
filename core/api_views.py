@@ -270,31 +270,102 @@ class OdooMenuFeed(APIView):
         )
 
         visible_categories = visible_categories_queryset()
+        category_records = list(visible_categories)
+        categories_by_id = {
+            category.pk: category for category in category_records
+        }
+        category_paths = {}
+        category_rows = []
+        for category in category_records:
+            path = (
+                f"{category_paths.get(category.parent_id, '')}/{category.slug}"
+            )
+            category_paths[category.pk] = path
+            category_rows.append(
+                {
+                    "id": category.pk,
+                    "name": category.name,
+                    "slug": category.slug,
+                    "description": category.description,
+                    "parent": category.parent_id,
+                    "parent_id": category.parent_id,
+                    "path": path,
+                    "sort_order": category.sort_order,
+                    "is_visible": category.is_visible,
+                    "updated_at": category.updated_at,
+                }
+            )
         main_location_id = InventoryLocation.objects.filter(
             code="MAIN", is_active=True
         ).values_list("id", flat=True).first()
-        stock_balances = InventoryStockBalance.objects.all()
         if main_location_id:
-            stock_balances = stock_balances.filter(location_id=main_location_id)
-        stock_items = PurchasingItem.objects.filter(is_active=True).prefetch_related(
-            Prefetch("inventory_balances", queryset=stock_balances)
+            stock_balances = InventoryStockBalance.objects.filter(
+                location_id=main_location_id
+            ).only("id", "item_id", "location_id", "quantity_on_hand")
+        else:
+            stock_balances = InventoryStockBalance.objects.none()
+        stock_items = (
+            PurchasingItem.objects.filter(is_active=True)
+            .only("id", "linked_menu_product_id", "quantity_on_hand", "unit_of_measure")
+            .prefetch_related(
+                Prefetch("inventory_balances", queryset=stock_balances)
+            )
         )
         recipe_ingredients = RecipeIngredient.objects.select_related(
             "item"
+        ).only(
+            "id",
+            "recipe_id",
+            "item_id",
+            "quantity",
+            "unit_of_measure",
+            "wastage_percent",
+            "item__id",
+            "item__unit_of_measure",
+            "item__quantity_on_hand",
         ).prefetch_related(
             Prefetch("item__inventory_balances", queryset=stock_balances)
         )
-        recipes = Recipe.objects.filter(is_active=True).prefetch_related(
-            Prefetch("ingredients", queryset=recipe_ingredients)
+        recipes = (
+            Recipe.objects.filter(is_active=True)
+            .only(
+                "id",
+                "product_id",
+                "auto_unavailable_when_insufficient",
+                "serving_size",
+                "wastage_percent",
+            )
+            .prefetch_related(
+                Prefetch("ingredients", queryset=recipe_ingredients)
+            )
         )
         products = list(
             Product.objects.filter(
                 is_menu_visible=True,
                 categories__in=visible_categories,
             )
-            .select_related("category")
+            .only(
+                "id",
+                "name",
+                "slug",
+                "category_id",
+                "description",
+                "price_ugx",
+                "image_url",
+                "is_featured",
+                "is_available",
+                "allow_sales",
+                "track_stock",
+                "recipe_enabled",
+                "updated_at",
+            )
             .prefetch_related(
-                Prefetch("categories", queryset=visible_categories),
+                Prefetch(
+                    "categories",
+                    queryset=Category.objects.filter(
+                        pk__in=categories_by_id
+                    ).only("id"),
+                ),
                 Prefetch("purchasing_items", queryset=stock_items),
                 Prefetch("inventory_recipe", queryset=recipes),
             )
@@ -305,26 +376,53 @@ class OdooMenuFeed(APIView):
             .distinct()
             .order_by("sort_order", "name", "id")
         )
-        category_rows = CategorySerializer(visible_categories, many=True).data
-        for category, row in zip(visible_categories, category_rows):
-            row["parent_id"] = category.parent_id
-            row["updated_at"] = category.updated_at
-
         product_rows = []
-        serialized_products = ProductSerializer(products, many=True).data
-        for product, serialized in zip(products, serialized_products):
+        for product in products:
+            assigned_categories = list(product.categories.all())
+            category_ids = list(
+                dict.fromkeys(category.pk for category in assigned_categories)
+            )
+            primary_category = next(
+                (
+                    categories_by_id.get(category.pk)
+                    for category in assigned_categories
+                    if category.pk == product.category_id
+                ),
+                categories_by_id.get(assigned_categories[0].pk)
+                if assigned_categories
+                else None,
+            )
             is_available, stock_status = self._availability(
                 product, main_location_id
             )
-            row = dict(serialized)
-            row.update(
+            product_rows.append(
                 {
+                    "id": product.pk,
+                    "name": product.name,
+                    "slug": product.slug,
+                    "category_ids": category_ids,
+                    "category_name": (
+                        primary_category.name if primary_category else ""
+                    ),
+                    "category_slug": (
+                        primary_category.slug if primary_category else ""
+                    ),
+                    "category_path": (
+                        category_paths.get(primary_category.pk, "")
+                        if primary_category
+                        else ""
+                    ),
+                    "description": product.description,
+                    "price": product.price_ugx,
+                    "image": product.image_url,
+                    "is_featured": product.is_featured,
+                    "average_rating": product.average_rating,
+                    "review_count": product.review_count,
                     "is_available": is_available,
                     "stock_status": stock_status,
                     "updated_at": product.updated_at,
                 }
             )
-            product_rows.append(row)
 
         return Response(
             {
