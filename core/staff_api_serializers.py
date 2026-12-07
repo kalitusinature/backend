@@ -28,13 +28,25 @@ from .models import (
     SalesDocument,
     SalesDocumentLine,
 )
-from .category_utils import category_descendant_ids
+from .category_utils import (
+    category_descendant_ids,
+    category_product_counts,
+    category_tree_metadata,
+)
 from .reservation_rules import BOOKED_RESERVATION_STATUSES, validate_lodge_stay
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 logger = logging.getLogger(__name__)
 User = get_user_model()
+
+
+def _category_tree_for_context(context):
+    tree = context.get("_staff_category_tree")
+    if tree is None:
+        tree = category_tree_metadata()
+        context["_staff_category_tree"] = tree
+    return tree
 
 
 def _verified_payment_total(target) -> int:
@@ -359,7 +371,7 @@ class StaffCategorySerializer(serializers.ModelSerializer):
         required=False,
     )
     is_active = serializers.BooleanField(source="is_visible", required=False)
-    path = serializers.CharField(read_only=True)
+    path = serializers.SerializerMethodField()
     item_count = serializers.SerializerMethodField()
     total_item_count = serializers.SerializerMethodField()
 
@@ -398,12 +410,17 @@ class StaffCategorySerializer(serializers.ModelSerializer):
         count = getattr(category, "item_count", None)
         return count if count is not None else category.menu_items.count()
 
+    def get_path(self, category):
+        paths = _category_tree_for_context(self.context)["paths"]
+        return paths.get(category.pk, f"/{category.slug}")
+
     def get_total_item_count(self, category):
-        related_categories = category_descendant_ids(category.pk)
-        return Product.objects.filter(
-            Q(category__in=related_categories)
-            | Q(categories__in=related_categories)
-        ).distinct().count()
+        counts = self.context.get("_staff_category_product_counts")
+        if counts is None:
+            tree = _category_tree_for_context(self.context)
+            counts = category_product_counts(tree["parent_by_id"])
+            self.context["_staff_category_product_counts"] = counts
+        return counts.get(category.pk, 0)
 
     def validate_slug(self, value):
         if value and Category.objects.filter(slug=value).exclude(
@@ -724,12 +741,13 @@ class StaffProductSerializer(serializers.ModelSerializer):
 
     def get_categories(self, product):
         categories = product.categories.all()
+        category_paths = _category_tree_for_context(self.context)["paths"]
         return [
             {
                 "id": category.pk,
                 "name": category.name,
                 "slug": category.slug,
-                "path": category.path,
+                "path": category_paths.get(category.pk, f"/{category.slug}"),
                 "parent": category.parent_id,
                 "is_visible": category.is_visible,
                 "sort_order": category.sort_order,

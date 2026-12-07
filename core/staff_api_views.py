@@ -1209,6 +1209,17 @@ class StaffCategoryListCreate(StaffApiMixin, generics.ListCreateAPIView):
     )
     serializer_class = StaffCategorySerializer
 
+    def list(self, request, *args, **kwargs):
+        cache_key = product_catalog_cache_key(request, "staff-categories")
+        cached_data = read_product_catalog_cache(cache_key)
+        if cached_data is not None:
+            return Response(cached_data)
+
+        response = super().list(request, *args, **kwargs)
+        if response.status_code == status.HTTP_200_OK:
+            store_product_catalog_cache(cache_key, response.data)
+        return response
+
     def perform_create(self, serializer):
         serializer.save()
         transaction.on_commit(invalidate_product_catalog_cache)

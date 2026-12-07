@@ -12,6 +12,7 @@ from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db.models import Count
 from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
@@ -24,7 +25,11 @@ from rest_framework.test import APIClient
 from .api_views import OdooMenuFeed, OdooMenuRateThrottle
 from .middleware import SystemTimezoneMiddleware
 from .pos_api_views import POSCheckoutSerializer, POSLineSerializer
-from .staff_api_serializers import ImageFileField
+from .staff_api_serializers import (
+    ImageFileField,
+    StaffCategorySerializer,
+    StaffProductSerializer,
+)
 from .models import (
     Category,
     ChatConversation,
@@ -3606,6 +3611,41 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["price_ugx"], 9000)
 
+    def test_staff_category_serialization_uses_constant_number_of_queries(self):
+        child = Category.objects.create(name="Cold Drinks", parent=self.category)
+        other = Category.objects.create(name="Food")
+        product = Product.objects.create(
+            name="Orange Juice",
+            category=child,
+            price_ugx=6000,
+        )
+        product.categories.add(other)
+        categories = Category.objects.select_related("parent").annotate(
+            item_count=Count("menu_items", distinct=True)
+        )
+
+        with self.assertNumQueries(4):
+            rows = StaffCategorySerializer(categories, many=True).data
+
+        parent_row = next(row for row in rows if row["id"] == self.category.pk)
+        self.assertEqual(parent_row["path"], f"/{self.category.slug}")
+        self.assertEqual(parent_row["total_item_count"], 2)
+
+    def test_staff_product_serialization_does_not_query_each_category_path(self):
+        child = Category.objects.create(name="Cold Drinks", parent=self.category)
+        self.product.categories.add(child)
+        products = Product.objects.select_related("category").prefetch_related(
+            "categories"
+        )
+
+        with self.assertNumQueries(3):
+            rows = StaffProductSerializer(products, many=True).data
+
+        child_row = next(
+            category for category in rows[0]["categories"] if category["id"] == child.pk
+        )
+        self.assertEqual(child_row["path"], f"/{self.category.slug}/{child.slug}")
+
     def test_staff_products_can_be_filtered_by_category_and_descendants(self):
         self.login_as_staff()
         child = Category.objects.create(name="Cold Drinks", parent=self.category)
@@ -3674,6 +3714,36 @@ class StaffApiTests(TestCase):
         refreshed_response = self.client.get(path)
         self.assertEqual(refreshed_response.status_code, 200)
         self.assertEqual(refreshed_response.data[0]["price_ugx"], 8000)
+
+    def test_staff_category_catalog_uses_cache_and_invalidates_after_edit(self):
+        self.login_as_staff()
+        path = "/api/v1/staff/categories/"
+
+        first_response = self.client.get(path)
+
+        self.assertEqual(first_response.status_code, 200)
+        with patch(
+            "core.staff_api_views.StaffCategoryListCreate.get_queryset",
+            side_effect=AssertionError("Expected the cached category response."),
+        ):
+            cached_response = self.client.get(path)
+        self.assertEqual(cached_response.status_code, 200)
+        self.assertEqual(cached_response.data, first_response.data)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            update_response = self.client.patch(
+                f"{path}{self.category.pk}/",
+                {"name": "Updated Drinks"},
+                format="json",
+            )
+        self.assertEqual(update_response.status_code, 200, update_response.data)
+
+        refreshed_response = self.client.get(path)
+        self.assertEqual(refreshed_response.status_code, 200)
+        refreshed_category = next(
+            row for row in refreshed_response.data if row["id"] == self.category.pk
+        )
+        self.assertEqual(refreshed_category["name"], "Updated Drinks")
 
     def test_staff_pos_catalog_uses_cached_product_data(self):
         self.login_as_staff()
