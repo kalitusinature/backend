@@ -38,6 +38,8 @@
                 .cj-payment label:has(input:checked){border-color:var(--red);background:#edf7f7}
                 .cj-payment input{accent-color:var(--red)}
                 .cj-pay-note{color:var(--muted);font-size:12px;line-height:1.5;margin:0 0 14px}
+                .cj-legal-note{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.6}
+                .cj-legal-note a{color:var(--red-dark);font-weight:700}
                 .cj-line{display:flex;justify-content:space-between;gap:16px;margin:12px 0;color:var(--muted);font-size:14px}.cj-line strong{color:var(--dark)}
                 .cj-total{border-top:1px solid var(--line);margin-top:16px;padding-top:16px;font-size:20px;font-weight:900;color:var(--dark)}
                 .cj-place{width:min(100%, 280px);display:block;margin:18px 0 0 auto;border:0;border-radius:6px;background:var(--red);color:#fff;height:52px;font-weight:800;cursor:pointer}
@@ -198,8 +200,8 @@
                         <form class="cj-form" id="cjForm">
                             <div class="cj-section-head"><div class="cj-section-number">1</div><h2>Order Details</h2></div>
                             <div class="cj-form-grid">
-                                <div class="cj-field"><label>Full name</label><input name="name" required="required" placeholder="Guest name"/></div>
-                                <div class="cj-field"><label>Phone number</label><input name="phone" required="required" placeholder="+256 000 000 000"/></div>
+                                <div class="cj-field"><label>Full name</label><input name="name" autocomplete="name" required="required" placeholder="Guest name"/></div>
+                                <div class="cj-field"><label>Phone number</label><input name="phone" type="tel" autocomplete="tel" required="required" placeholder="+256 000 000 000"/></div>
                                 <div class="cj-field"><label>Email address (optional)</label><input name="email" type="email" maxlength="254" autocomplete="email" placeholder="you@example.com"/><small>Enter an email to track this order online for two days.</small></div>
                                 <div class="cj-field"><label>Order type</label><select name="order_type" id="cjOrderType"><option value="dine_in">Dine-in</option><option value="lodge">Lodge / Cottage</option></select></div>
                                 <div class="cj-field"><label id="cjLocationLabel">Table number</label><input name="location" id="cjLocation" required="required" placeholder="e.g. 12"/></div>
@@ -211,6 +213,7 @@
                                 <label><input type="radio" name="payment" value="card_at_counter"/> Card at counter</label>
                             </div>
                             <p class="cj-pay-note">Payment is made at the resort after confirmation. No payment is collected on this page.</p>
+                            <p class="cj-legal-note">Please review our <a href="/terms-and-conditions">Terms and Conditions</a> and <a href="/privacy-policy">Privacy Policy</a> before placing your order.</p>
                             <p class="cj-order-error" id="cjOrderError" role="alert" hidden="hidden"></p>
                             <button class="cj-place" type="submit" id="cjPlace">Place Order</button>
                         </form>
@@ -328,6 +331,61 @@
                     var orderType=document.getElementById('cjOrderType');
                     var locationLabel=document.getElementById('cjLocationLabel');
                     var locationInput=document.getElementById('cjLocation');
+                    var checkoutForm=document.getElementById('cjForm');
+                    function fillCustomerProfile(profile){
+                        if(!profile||typeof profile!=='object')return;
+                        var fields=[
+                            [checkoutForm.elements.namedItem('name'),profile.name],
+                            [checkoutForm.elements.namedItem('phone'),profile.phone],
+                            [checkoutForm.elements.namedItem('email'),profile.email],
+                            [document.getElementById('cjChatName'),profile.name],
+                            [document.getElementById('cjChatEmail'),profile.email]
+                        ];
+                        fields.forEach(function(entry){
+                            var input=entry[0],value=entry[1];
+                            if(!input||typeof value!=='string'||!value.trim()||input.value.trim())return;
+                            input.value=value.trim();
+                            input.dispatchEvent(new Event('input',{bubbles:true}));
+                            input.dispatchEvent(new Event('change',{bubbles:true}));
+                        });
+                    }
+                    var customerProfile=null,customerToken='';
+                    try{
+                        var storedProfile=localStorage.getItem('cjCustomerProfile');
+                        if(storedProfile){
+                            try{
+                                customerProfile=JSON.parse(storedProfile);
+                            }catch(error){
+                                console.warn('Saved customer profile is invalid; trying the account service.',error);
+                            }
+                        }
+                        customerToken=localStorage.getItem('cjCustomerToken')||'';
+                    }catch(error){
+                        console.warn('Saved customer details could not be read for checkout.',error);
+                    }
+                    fillCustomerProfile(customerProfile);
+                    if(customerToken&&(!customerProfile||
+                        typeof customerProfile.name!=='string'||!customerProfile.name.trim()||
+                        typeof customerProfile.email!=='string'||!customerProfile.email.trim())){
+                        fetch((window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1')+'/customer/account/',{
+                            headers:{Accept:'application/json',Authorization:'Token '+customerToken}
+                        }).then(function(response){
+                            if(!response.ok)throw new Error('Could not refresh the signed-in customer profile (HTTP '+response.status+').');
+                            return response.json();
+                        }).then(function(profile){
+                            if(!profile||typeof profile!=='object'||typeof profile.name!=='string'||typeof profile.email!=='string'){
+                                throw new Error('The customer profile response was invalid.');
+                            }
+                            fillCustomerProfile(profile);
+                            try{
+                                localStorage.setItem('cjCustomerProfile',JSON.stringify(profile));
+                            }catch(error){
+                                console.warn('Refreshed customer details could not be saved.',error);
+                            }
+                        }).catch(function(error){
+                            console.warn('Signed-in customer details could not be refreshed for checkout.',error);
+                        });
+                    }
                     function escapeHtml(value){
                         return String(value==null?'':value).replace(/[&<>"']/g,function(character){
                             return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character];

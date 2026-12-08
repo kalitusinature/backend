@@ -2,31 +2,36 @@
     <t t-call="website.layout">
         <div id="wrap" class="oe_structure oe_empty">
             <style>
-                .cj-auth-page{min-height:75vh;background:#f4f7f6;color:#172321;font-family:Arial,Helvetica,sans-serif}
-                .cj-auth-container{width:min(520px,calc(100% - 32px));margin:54px auto 80px}
+                .cj-auth-page{box-sizing:border-box;min-height:75vh;padding:112px 0 1px;background:#f4f7f6;color:#172321;font-family:Arial,Helvetica,sans-serif}
+                .cj-auth-container{width:min(520px,calc(100% - 32px));margin:0 auto 80px}
                 .cj-auth-card{padding:clamp(24px,5vw,40px);border:1px solid #e1e9e5;border-radius:16px;background:#fff;box-shadow:0 18px 48px rgba(21,40,30,.09)}
                 .cj-auth-eyebrow{color:#008b92;font-size:10px;font-weight:800;letter-spacing:1.6px}
                 .cj-auth-card h1{margin:9px 0;color:#203b38;font-family:Georgia,"Times New Roman",serif;font-size:34px;font-weight:500;letter-spacing:-.7px}
                 .cj-auth-intro{margin:0 0 24px;color:#718079;font-size:13px;line-height:1.6}
-                .cj-auth-form{display:grid;gap:15px}
+                .cj-auth-form{display:grid;width:100%;grid-template-columns:minmax(0,1fr);gap:15px}
                 .cj-auth-field{display:grid;gap:7px;color:#46574f;font-size:12px;font-weight:700}
                 .cj-auth-field input{width:100%;min-height:46px;padding:0 12px;border:1px solid #d6e0da;border-radius:8px;color:#243b34;background:#fff;font:inherit;font-size:14px}
                 .cj-auth-field input:focus{outline:2px solid rgba(0,139,146,.18);border-color:#008b92}
-                .cj-auth-submit{min-height:48px;margin-top:3px;border:0;border-radius:8px;color:#fff;background:#008b92;font-size:14px;font-weight:800;cursor:pointer}
+                .cj-auth-submit{box-sizing:border-box;width:min(400px,100%);height:48px;min-height:48px;margin:3px auto 0;border:1px solid #008b92;border-radius:8px;color:#fff;background:#008b92;font-size:14px;font-weight:800;cursor:pointer}
                 .cj-auth-submit:hover:not(:disabled){background:#006f75}
                 .cj-auth-submit:disabled{opacity:.6;cursor:wait}
                 .cj-auth-message{min-height:20px;margin:0;color:#a63d36;font-size:12px;line-height:1.5}
-                .cj-google-signin{display:grid;justify-items:center;gap:12px;margin:4px 0 20px}
+                .cj-auth-message.is-loading{display:flex;align-items:center;gap:8px;color:#008b92;font-weight:700}
+                .cj-auth-message.is-loading:before{width:14px;height:14px;border:2px solid rgba(0,139,146,.22);border-top-color:#008b92;border-radius:50%;content:"";animation:cjAuthSpin .75s linear infinite}
+                @keyframes cjAuthSpin{to{transform:rotate(360deg)}}
+                .cj-google-signin{box-sizing:border-box;width:min(400px,100%);display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch;gap:6px;margin:8px auto 0}
                 .cj-google-signin[hidden],.cj-google-notice[hidden]{display:none}
                 .cj-google-divider{display:flex;align-items:center;gap:12px;width:100%;color:#849189;font-size:11px}
                 .cj-google-divider:before,.cj-google-divider:after{height:1px;flex:1;background:#e1e9e5;content:""}
-                .cj-google-button{min-height:40px}
+                .cj-google-button{box-sizing:border-box;width:100%;height:48px;overflow:hidden;border-radius:8px}
+                .cj-google-button iframe{width:100%!important;height:48px!important}
                 .cj-google-notice{margin:0 0 18px;color:#718079;font-size:12px;line-height:1.5;text-align:center}
                 .cj-auth-footer{margin:18px 0 0;color:#718079;font-size:12px;line-height:1.6}
                 .cj-auth-footer a{color:#007a80;font-weight:700;text-decoration:none}
                 .cj-auth-footer a:hover{text-decoration:underline}
                 .cj-auth-staff-note{margin-top:16px;padding:12px 14px;border:1px solid #e3ece5;border-radius:9px;color:#617369;background:#f7faf7;font-size:11px;line-height:1.55}
-                @media(max-width:620px){.cj-auth-container{width:calc(100% - 24px);margin:28px auto 56px}.cj-auth-card h1{font-size:30px}}
+                @media(max-width:620px){.cj-auth-page{padding-top:96px}.cj-auth-container{width:calc(100% - 24px);margin:0 auto 56px}.cj-auth-card h1{font-size:30px}}
+                @media(prefers-reduced-motion:reduce){.cj-auth-message.is-loading:before{animation:none}}
             </style>
             <main class="cj-auth-page">
                 <div class="cj-auth-container">
@@ -34,23 +39,22 @@
                         <div class="cj-auth-eyebrow">YOUR KALITUSI ACCOUNT</div>
                         <h1 id="cjCustomerLoginTitle">Welcome back</h1>
                         <p class="cj-auth-intro">Sign in to save your contact details for checkout, cottage requests, and other guest forms.</p>
-                        <div class="cj-google-signin" id="cjGoogleSignIn" hidden="hidden">
-                            <span class="cj-google-divider">or continue with</span>
-                            <div class="cj-google-button" id="cjGoogleSignInButton"></div>
-                        </div>
-                        <p class="cj-google-notice" id="cjGoogleSignInNotice" role="status" aria-live="polite" hidden="hidden"></p>
                         <form class="cj-auth-form" id="cjCustomerLoginForm">
-                            <label class="cj-auth-field">Email or staff username
-                                <input name="identifier" type="text" maxlength="254" autocomplete="username" required="required" placeholder="you@example.com"/>
+                            <label class="cj-auth-field">Username
+                                <input name="identifier" type="text" maxlength="254" autocomplete="username" required="required" placeholder="Enter your username"/>
                             </label>
                             <label class="cj-auth-field">Password
                                 <input name="password" type="password" autocomplete="current-password" required="required" placeholder="Enter your password"/>
                             </label>
                             <p class="cj-auth-message" id="cjCustomerLoginMessage" role="status" aria-live="polite"></p>
                             <button class="cj-auth-submit" type="submit">Sign in</button>
+                            <div class="cj-google-signin" id="cjGoogleSignIn" hidden="hidden">
+                                <span class="cj-google-divider">or continue with</span>
+                                <div class="cj-google-button" id="cjGoogleSignInButton"></div>
+                            </div>
+                            <p class="cj-google-notice" id="cjGoogleSignInNotice" role="status" aria-live="polite" hidden="hidden"></p>
                         </form>
                         <p class="cj-auth-footer">New to Kalitusi? <a id="cjCustomerSignupLink" href="/customer-signup">Create an account</a></p>
-                        <div class="cj-auth-staff-note">Staff members: sign in with your existing staff credentials. You’ll be securely directed to the admin portal.</div>
                     </section>
                 </div>
             </main>
@@ -149,7 +153,8 @@
                                 size:'large',
                                 text:'continue_with',
                                 shape:'rectangular',
-                                width:Math.min(400,Math.max(220,googleButton.clientWidth))
+                                logo_alignment:'center',
+                                width:Math.max(220,Math.round(Math.min(400,googleSection.getBoundingClientRect().width)))
                             });
                         };
                         script.onerror=function(){
@@ -178,6 +183,7 @@
                         event.preventDefault();
                         if(!form.reportValidity()||button.disabled)return;
                         button.disabled=true;
+                        message.classList.add('is-loading');
                         message.textContent='Signing you in…';
                         try{
                             var response=await fetch(apiBase+'/customer/auth/login/',{
@@ -192,6 +198,7 @@
                             if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'Sign-in failed. Check your details and try again.');
                             completeSignIn(data);
                         }catch(error){
+                            message.classList.remove('is-loading');
                             message.textContent=error instanceof Error?error.message:'Could not sign in. Check your connection and try again.';
                             button.disabled=false;
                         }

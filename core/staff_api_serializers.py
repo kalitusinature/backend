@@ -865,6 +865,9 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
     customer_name = serializers.CharField(
         max_length=120, required=False, allow_blank=True, default=""
     )
+    company_name = serializers.CharField(
+        max_length=160, required=False, allow_blank=True, default=""
+    )
     customer_email = serializers.EmailField(required=False, allow_blank=True, default="")
     customer_phone = serializers.CharField(
         max_length=40, required=False, allow_blank=True, default=""
@@ -999,6 +1002,7 @@ class StaffSalesDocumentSerializer(serializers.ModelSerializer):
             "category",
             "document_type",
             "customer_name",
+            "company_name",
             "customer_email",
             "customer_phone",
             "service",

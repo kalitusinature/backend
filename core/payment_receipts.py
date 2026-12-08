@@ -245,13 +245,6 @@ def _build_pdf(
             payment.order.business_name if is_external_order else target.guest_name,
         ),
         *(
-            [("Company", payment.order.business_name)]
-            if payment.order_id
-            and payment.order.business_name.strip()
-            and not is_external_order
-            else []
-        ),
-        *(
             [("Contact person", payment.order.contact_person)]
             if is_external_order
             else []

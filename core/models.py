@@ -758,6 +758,7 @@ class SalesDocument(models.Model):
         max_length=12, choices=DocumentType.choices, default=DocumentType.INVOICE
     )
     customer_name = models.CharField(max_length=120, blank=True)
+    company_name = models.CharField(max_length=160, blank=True)
     customer_email = models.EmailField(blank=True)
     customer_phone = models.CharField(max_length=40, blank=True)
     service = models.CharField(max_length=160, blank=True)

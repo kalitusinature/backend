@@ -26,6 +26,7 @@
                 .cj-farm-container{width:min(1180px,calc(100% - 32px));margin:44px auto 90px}
                 .cj-farm-layout{display:block}
                 .cj-farm-status{margin:0 0 16px;color:#5d6965;font-size:14px;line-height:1.6}
+                .cj-farm-status:empty{display:none}
                 .cj-farm-status[data-state="error"]{color:#a52a21}
                 .cj-farm-retry{margin-left:8px;border:0;background:none;color:#087d79;font-weight:800;text-decoration:underline;cursor:pointer}
                 .cj-farm-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
@@ -131,7 +132,6 @@
                             <div class="cj-farm-total"><span>Estimated total</span><strong id="cjFarmTotal">UGX 0</strong></div>
                             <form class="cj-farm-form" id="cjFarmForm">
                                 <label class="cj-farm-field">Full name<input name="guest_name" maxlength="120" autocomplete="name" required="required"/></label>
-                                <label class="cj-farm-field">Company name (optional)<input name="business_name" maxlength="160" autocomplete="organization"/></label>
                                 <label class="cj-farm-field">Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" required="required"/></label>
                                 <label class="cj-farm-field">Email<input name="email" type="email" maxlength="254" autocomplete="email" required="required"/></label>
                                 <label class="cj-farm-field">Preferred payment method
@@ -409,7 +409,7 @@
                         try{
                             var pending=JSON.parse(localStorage.getItem(pendingKey)||'null');
                             if(!pending||!pending.order)return;
-                            ['guest_name','business_name','phone','email','note'].forEach(function(name){
+                            ['guest_name','phone','email','note'].forEach(function(name){
                                 var field=form.elements.namedItem(name);
                                 if(field)field.value=pending.order[name]||'';
                             });
@@ -460,8 +460,6 @@
                             note:String(formData.get('note')||'').trim(),
                             items:items
                         };
-                        var businessName=String(formData.get('business_name')||'').trim();
-                        if(businessName)order.business_name=businessName;
                         try{
                             order.submission_id=pendingSubmission(order);
                             renderCart();
@@ -505,7 +503,7 @@
                             if(heroProduct)heroImage.hidden=false;
                             renderProducts();
                             renderCart();
-                            showStatus(products.length?'Live farm availability loaded from Kalitusi Admin.':'No farm products are currently published.');
+                            showStatus(products.length?'':'No farm products are currently published.');
                         })
                         .catch(function(error){
                             showStatus(error instanceof Error?error.message:'Farm products could not be loaded.', 'error');

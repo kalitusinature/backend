@@ -376,7 +376,6 @@ class PublicOrderingApiTests(TestCase):
         farm_product.categories.add(farm_category)
         payload = {
             "guest_name": "Farm Customer",
-            "business_name": "Green Valley Produce Ltd",
             "phone": "+256700000000",
             "email": "farm.customer@example.com",
             "order_type": "farm_sale",
@@ -402,7 +401,6 @@ class PublicOrderingApiTests(TestCase):
         self.assertEqual(first_response.data["number"], retry_response.data["number"])
         order = Order.objects.get(number=first_response.data["number"])
         self.assertEqual(order.order_type, Order.OrderType.FARM_SALE)
-        self.assertEqual(order.business_name, "Green Valley Produce Ltd")
         self.assertEqual(order.total_ugx, 5400)
         self.assertEqual(Order.objects.filter(order_type=Order.OrderType.FARM_SALE).count(), 1)
 
@@ -4604,11 +4602,14 @@ class StaffSalesDocumentApiTests(TestCase):
         self.login_as_staff()
 
         created = self.client.post(
-            "/api/v1/staff/invoices/menu/", self.payload(), format="json"
+            "/api/v1/staff/invoices/menu/",
+            self.payload(company_name="Green Valley Produce Ltd"),
+            format="json",
         )
 
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.data["category"], SalesDocument.Category.MENU)
+        self.assertEqual(created.data["company_name"], "Green Valley Produce Ltd")
         self.assertEqual(created.data["total_ugx"], 40000)
         self.assertEqual(created.data["items"][0]["line_total_ugx"], 40000)
         self.assertEqual(created.data["items"][0]["quantity"], 2)
@@ -4618,6 +4619,9 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(listed.data["count"], 1)
         self.assertEqual(listed.data["results"][0]["number"], created.data["number"])
+        self.assertEqual(
+            listed.data["results"][0]["company_name"], "Green Valley Produce Ltd"
+        )
 
     def test_cottage_ledger_records_manual_and_reservation_documents_separately(self):
         self.login_as_staff()
@@ -4668,6 +4672,7 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(reserved.data["document_date"], check_in.isoformat())
         self.assertEqual(reserved.data["lodge_name"], "Lake Cottage")
         self.assertEqual(manual.status_code, 201)
+        self.assertEqual(manual.data["company_name"], "")
         self.assertEqual(manual.data["total_ugx"], 85000)
 
         cottage_ledger = self.client.get("/api/v1/staff/invoices/cottages/")
