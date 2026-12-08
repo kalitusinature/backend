@@ -752,6 +752,12 @@ class SalesDocument(models.Model):
         INVOICE = "invoice", "Invoice"
         RECEIPT = "receipt", "Receipt"
 
+    class InvoiceEmailStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SENDING = "sending", "Sending"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+
     number = models.CharField(max_length=32, unique=True, editable=False)
     category = models.CharField(max_length=12, choices=Category.choices, db_index=True)
     document_type = models.CharField(
@@ -775,6 +781,13 @@ class SalesDocument(models.Model):
     tax_ugx = models.PositiveIntegerField(default=0)
     delivery_charge_ugx = models.PositiveIntegerField(default=0)
     due_date = models.DateField(null=True, blank=True)
+    invoice_email_status = models.CharField(
+        max_length=12, blank=True, choices=InvoiceEmailStatus.choices
+    )
+    invoice_email_recipient = models.EmailField(blank=True)
+    invoice_email_last_attempt_at = models.DateTimeField(null=True, blank=True)
+    invoice_email_sent_at = models.DateTimeField(null=True, blank=True)
+    invoice_email_error = models.TextField(blank=True)
     external_order = models.OneToOneField(
         Order,
         on_delete=models.PROTECT,

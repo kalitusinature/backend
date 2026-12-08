@@ -4,6 +4,7 @@ import logging
 import re
 import smtplib
 from datetime import date
+from email.utils import formataddr, parseaddr
 from html import escape
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -188,6 +189,7 @@ def _send_with_resend_api(
     reference: str,
     html_message: str | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
+    from_email: str | None = None,
 ) -> bool:
     resend_attachments = [
         {
@@ -199,7 +201,7 @@ def _send_with_resend_api(
     ]
     payload = json.dumps(
         {
-            "from": settings.DEFAULT_FROM_EMAIL,
+            "from": from_email or settings.DEFAULT_FROM_EMAIL,
             "to": recipients,
             "subject": subject,
             "text": message,
@@ -260,14 +262,20 @@ def _send_email(
     reference: str,
     html_message: str | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
+    from_name: str | None = None,
 ) -> bool:
     if not recipients:
         return False
+    from_email = settings.DEFAULT_FROM_EMAIL
+    if from_name:
+        _, address = parseaddr(from_email)
+        if address:
+            from_email = formataddr((from_name, address))
     configuration = ResortConfiguration.objects.filter(pk=1).first()
     if configuration:
         business_name = configuration.business_name
         brand_pattern = re.compile(
-            r"Kalitusi Nature Resort|Kalitusi Nature|Kalitusi"
+            r"Kalitusi Nature Resort|Kalitusi Nature|Kalitusi(?! Management)"
         )
         subject = brand_pattern.sub(lambda _: business_name, subject)
         message = brand_pattern.sub(lambda _: business_name, message)
@@ -303,6 +311,7 @@ def _send_email(
             reference,
             html_message,
             attachments,
+            from_email=from_email,
         )
 
     missing_settings = [
@@ -325,7 +334,7 @@ def _send_email(
             email = EmailMultiAlternatives(
                 subject,
                 message,
-                settings.DEFAULT_FROM_EMAIL,
+                from_email,
                 recipients,
             )
             if html_message:
@@ -337,7 +346,7 @@ def _send_email(
             sent = send_mail(
                 subject,
                 message,
-                settings.DEFAULT_FROM_EMAIL,
+                from_email,
                 recipients,
                 fail_silently=False,
             )

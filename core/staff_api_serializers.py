@@ -875,6 +875,7 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
     service = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     location = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     document_date = serializers.DateField()
+    due_date = serializers.DateField(required=False, allow_null=True)
     start_date = serializers.DateField(required=False, allow_null=True)
     end_date = serializers.DateField(required=False, allow_null=True)
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
@@ -894,7 +895,12 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
     )
-    items = StaffSalesDocumentLineInputSerializer(many=True, allow_empty=False)
+    items = StaffSalesDocumentLineInputSerializer(
+        many=True,
+        required=False,
+        allow_empty=True,
+        default=list,
+    )
 
     def validate(self, attrs):
         category = self.context["category"]
@@ -940,6 +946,11 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
             and attrs["amount_paid_ugx"] < 1
         ):
             errors["amount_paid_ugx"] = "A receipt requires an amount paid greater than zero."
+        if (
+            attrs["document_type"] == SalesDocument.DocumentType.RECEIPT
+            and not attrs["items"]
+        ):
+            errors["items"] = "A receipt requires at least one line item."
         if errors:
             raise serializers.ValidationError(errors)
         return attrs
@@ -993,6 +1004,7 @@ class StaffSalesDocumentSerializer(serializers.ModelSerializer):
         source="reservation.reference", read_only=True, default=""
     )
     balance_ugx = serializers.SerializerMethodField()
+    invoice_email_status = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesDocument
@@ -1008,6 +1020,7 @@ class StaffSalesDocumentSerializer(serializers.ModelSerializer):
             "service",
             "location",
             "document_date",
+            "due_date",
             "start_date",
             "end_date",
             "note",
@@ -1021,11 +1034,21 @@ class StaffSalesDocumentSerializer(serializers.ModelSerializer):
             "reservation_reference",
             "created_at",
             "items",
+            "invoice_email_status",
+            "invoice_email_recipient",
+            "invoice_email_last_attempt_at",
+            "invoice_email_sent_at",
+            "invoice_email_error",
         )
         read_only_fields = fields
 
     def get_balance_ugx(self, document):
         return max(document.total_ugx - document.amount_paid_ugx, 0)
+
+    def get_invoice_email_status(self, document):
+        if document.invoice_email_status == SalesDocument.InvoiceEmailStatus.SENDING:
+            return SalesDocument.InvoiceEmailStatus.PENDING
+        return document.invoice_email_status
 
 
 class StaffOrderSerializer(serializers.ModelSerializer):

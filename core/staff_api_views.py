@@ -72,6 +72,7 @@ from .email_notifications import (
     notify_staff_password_reset_complete,
     send_staff_password_reset_email,
 )
+from .sales_document_emails import send_cottage_invoice_email
 from .push_notifications import (
     notify_new_reservation as notify_staff_new_reservation,
     notify_order_status as notify_staff_order_status,
@@ -1159,10 +1160,63 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
         )
         serializer.is_valid(raise_exception=True)
         document = serializer.save()
+        if (
+            document.category == SalesDocument.Category.COTTAGE
+            and document.document_type == SalesDocument.DocumentType.INVOICE
+            and document.reservation_id
+        ):
+            document.invoice_email_status = SalesDocument.InvoiceEmailStatus.PENDING
+            document.invoice_email_recipient = document.customer_email
+            document.save(
+                update_fields=(
+                    "invoice_email_status",
+                    "invoice_email_recipient",
+                )
+            )
+            transaction.on_commit(
+                lambda document_id=document.pk: send_cottage_invoice_email(
+                    document_id
+                ),
+                robust=True,
+            )
         return Response(
             StaffSalesDocumentSerializer(document).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+class StaffCottageInvoiceEmailResend(StaffApiMixin, APIView):
+    @transaction.atomic
+    def post(self, request, pk):
+        document = get_object_or_404(
+            SalesDocument.objects.select_for_update(),
+            pk=pk,
+            category=SalesDocument.Category.COTTAGE,
+            document_type=SalesDocument.DocumentType.INVOICE,
+            reservation__isnull=False,
+        )
+        if document.invoice_email_status == SalesDocument.InvoiceEmailStatus.SENDING:
+            return Response(
+                {"detail": "The invoice email is already being sent."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        document.invoice_email_status = SalesDocument.InvoiceEmailStatus.PENDING
+        document.invoice_email_recipient = document.customer_email
+        document.invoice_email_error = ""
+        document.save(
+            update_fields=(
+                "invoice_email_status",
+                "invoice_email_recipient",
+                "invoice_email_error",
+            )
+        )
+        transaction.on_commit(
+            lambda document_id=document.pk: send_cottage_invoice_email(
+                document_id, force=True
+            ),
+            robust=True,
+        )
+        return Response(StaffSalesDocumentSerializer(document).data)
 
 
 class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):

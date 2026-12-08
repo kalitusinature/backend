@@ -4623,6 +4623,37 @@ class StaffSalesDocumentApiTests(TestCase):
             listed.data["results"][0]["company_name"], "Green Valley Produce Ltd"
         )
 
+    def test_empty_invoice_is_saved_as_zero_value_and_receipts_still_need_items(self):
+        self.login_as_staff()
+        empty_invoice_payload = self.payload()
+        empty_invoice_payload.pop("items")
+
+        created = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            empty_invoice_payload,
+            format="json",
+        )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["total_ugx"], 0)
+        self.assertEqual(created.data["balance_ugx"], 0)
+        self.assertEqual(created.data["items"], [])
+        self.assertEqual(
+            SalesDocument.objects.get(pk=created.data["id"]).total_ugx,
+            0,
+        )
+        ledger = self.client.get("/api/v1/staff/invoices/menu/")
+        self.assertEqual(ledger.data["count"], 1)
+        self.assertEqual(ledger.data["results"][0]["total_ugx"], 0)
+
+        empty_receipt = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(document_type="receipt", items=[]),
+            format="json",
+        )
+        self.assertEqual(empty_receipt.status_code, 400)
+        self.assertIn("items", empty_receipt.data)
+
     def test_cottage_ledger_records_manual_and_reservation_documents_separately(self):
         self.login_as_staff()
         check_in = date.today() + timedelta(days=7)
@@ -4636,20 +4667,25 @@ class StaffSalesDocumentApiTests(TestCase):
             total_due_ugx=120000,
         )
 
-        reserved = self.client.post(
-            "/api/v1/staff/invoices/cottages/",
-            self.payload(
-                reservation_id=reservation.id,
-                items=[
-                    {
-                        "description": "Lake Cottage stay",
-                        "quantity": 1,
-                        "unit_cost_ugx": 120000,
-                    }
-                ],
-            ),
-            format="json",
-        )
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True) as send_email,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            reserved = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    reservation_id=reservation.id,
+                    due_date=(check_in - timedelta(days=1)).isoformat(),
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
         manual = self.client.post(
             "/api/v1/staff/invoices/cottages/",
             self.payload(
@@ -4670,19 +4706,141 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(reserved.status_code, 201)
         self.assertEqual(reserved.data["customer_name"], "Reservation Guest")
         self.assertEqual(reserved.data["document_date"], check_in.isoformat())
+        self.assertEqual(reserved.data["due_date"], (check_in - timedelta(days=1)).isoformat())
         self.assertEqual(reserved.data["lodge_name"], "Lake Cottage")
+        self.assertEqual(send_email.call_count, 1)
+        self.assertEqual(send_email.call_args.args[2], ["stay@example.com"])
+        self.assertIn("Invoice #" + reserved.data["number"], send_email.call_args.args[0])
+        self.assertIn("Number of Nights: 2", send_email.call_args.args[1])
+        self.assertIn("Number of Guests: 1", send_email.call_args.args[1])
+        self.assertIn("Lake Cottage stay", send_email.call_args.args[1])
+        self.assertIn("Total Amount: UGX 120,000", send_email.call_args.args[1])
+        self.assertIn("Amount Paid: UGX 0", send_email.call_args.args[1])
+        self.assertIn("Outstanding Balance: UGX 120,000", send_email.call_args.args[1])
+        self.assertIn("Payment Due Date:", send_email.call_args.args[1])
+        self.assertIn("Contact: 0200907407 / 0393101675", send_email.call_args.args[1])
+        self.assertIn("0200907407 / 0393101675", send_email.call_args.kwargs["html_message"])
+        self.assertEqual(
+            send_email.call_args.kwargs["from_name"],
+            "Kalitusi Management",
+        )
+        attachment = send_email.call_args.kwargs["attachments"][0]
+        self.assertEqual(attachment[2], "application/pdf")
+        self.assertTrue(attachment[1].startswith(b"%PDF"))
+        stored_invoice = SalesDocument.objects.get(pk=reserved.data["id"])
+        self.assertEqual(
+            stored_invoice.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.SENT,
+        )
+        self.assertEqual(stored_invoice.invoice_email_recipient, "stay@example.com")
+        self.assertIsNotNone(stored_invoice.invoice_email_sent_at)
         self.assertEqual(manual.status_code, 201)
         self.assertEqual(manual.data["company_name"], "")
         self.assertEqual(manual.data["total_ugx"], 85000)
+        self.assertEqual(manual.data["invoice_email_status"], "")
+        receipt = self.client.post(
+            "/api/v1/staff/invoices/cottages/",
+            self.payload(
+                reservation_id=reservation.id,
+                document_type="receipt",
+                amount_paid_ugx=120000,
+                items=[
+                    {
+                        "description": "Lake Cottage stay",
+                        "quantity": 1,
+                        "unit_cost_ugx": 120000,
+                    }
+                ],
+            ),
+            format="json",
+        )
+        self.assertEqual(receipt.status_code, 201)
+        self.assertEqual(receipt.data["invoice_email_status"], "")
+        self.assertEqual(send_email.call_count, 1)
 
         cottage_ledger = self.client.get("/api/v1/staff/invoices/cottages/")
         menu_ledger = self.client.get("/api/v1/staff/invoices/menu/")
-        self.assertEqual(cottage_ledger.data["count"], 2)
+        self.assertEqual(cottage_ledger.data["count"], 3)
         self.assertTrue(
             all(item["category"] == SalesDocument.Category.COTTAGE
                 for item in cottage_ledger.data["results"])
         )
         self.assertEqual(menu_ledger.data["count"], 0)
+
+    def test_failed_cottage_invoice_email_can_be_resent_by_invoice_staff(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            email="stay@example.com",
+            phone="+256700000020",
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            adults=2,
+            children=1,
+        )
+        with (
+            patch("core.sales_document_emails._send_email", return_value=False),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    reservation_id=reservation.id,
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+
+        self.assertEqual(created.status_code, 201)
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        self.assertEqual(
+            document.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.FAILED,
+        )
+        self.assertTrue(document.invoice_email_error)
+        self.assertIsNotNone(document.invoice_email_last_attempt_at)
+
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True) as send_email,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            resent = self.client.post(
+                f"/api/v1/staff/invoices/cottages/{document.pk}/resend-email/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(resent.status_code, 200, resent.data)
+        self.assertEqual(send_email.call_count, 1)
+        self.assertEqual(send_email.call_args.args[2], ["stay@example.com"])
+        document.refresh_from_db()
+        self.assertEqual(
+            document.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.SENT,
+        )
+        self.assertEqual(document.invoice_email_error, "")
+        self.assertIsNotNone(document.invoice_email_sent_at)
+
+        no_invoice_access = get_user_model().objects.create_user(
+            username="no-invoice-access",
+            password="staff-password",
+            is_staff=True,
+        )
+        self.client.force_authenticate(no_invoice_access)
+        denied = self.client.post(
+            f"/api/v1/staff/invoices/cottages/{document.pk}/resend-email/",
+            {},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
 
     def test_receipt_requires_payment_and_invoices_require_staff_access(self):
         response = self.client.post(
@@ -4691,6 +4849,12 @@ class StaffSalesDocumentApiTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 401)
+        resend_unauthorized = self.client.post(
+            "/api/v1/staff/invoices/cottages/1/resend-email/",
+            {},
+            format="json",
+        )
+        self.assertEqual(resend_unauthorized.status_code, 401)
 
         self.login_as_staff()
         no_payment = self.client.post(
@@ -5371,6 +5535,7 @@ class SystemSettingsApiTests(TestCase):
                 "test_identity",
                 '<img src="https://kalitusi-nature-resort.odoo.com/web/image/website/1/logo/Kalitusi%20Nature%20Resort?unique=7d8d223">'
                 "<strong>Kalitusi Nature Resort</strong>",
+                from_name="Kalitusi Management",
             )
 
         self.assertTrue(result)
@@ -5380,6 +5545,10 @@ class SystemSettingsApiTests(TestCase):
         self.assertIn("+256 700 000 111", sent_message)
         self.assertIn("https://res.cloudinary.com/example/image/upload/logo.png", sent_html)
         self.assertNotIn("Kalitusi Nature Resort", sent_html)
+        self.assertEqual(
+            send_email.call_args.kwargs["from_email"],
+            "Kalitusi Management <noreply@example.com>",
+        )
 
     def test_users_and_roles_apis_are_superuser_only(self):
         self.client.force_authenticate(self.staff)
