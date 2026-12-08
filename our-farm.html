@@ -2,13 +2,29 @@
     <t t-call="website.layout">
         <div id="wrap" class="oe_structure oe_empty">
             <style>
+                #cjFloatingCart{display:none!important}
                 .cj-farm-page{min-height:75vh;background:#f4f7f6;color:#17201f;font-family:Arial,Helvetica,sans-serif}
-                .cj-farm-container{width:min(1180px,calc(100% - 32px));margin:42px auto 80px}
-                .cj-farm-heading{max-width:760px;margin:0 auto 30px;text-align:center}
-                .cj-farm-eyebrow{color:#947251;font-size:12px;font-weight:800;letter-spacing:2px;text-transform:uppercase}
-                .cj-farm-heading h1{margin:8px 0 12px;font-family:Georgia,"Times New Roman",serif;font-size:clamp(34px,5vw,52px);font-weight:500;letter-spacing:-1px}
-                .cj-farm-heading p{margin:0;color:#5d6965;line-height:1.7}
-                .cj-farm-layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:24px;align-items:start}
+                .cj-farm-hero{position:relative;isolation:isolate;display:flex;min-height:clamp(390px,48vw,570px);align-items:center;overflow:hidden;padding:44px 0;color:#fff;background-color:#173f32;background-image:linear-gradient(90deg,rgba(8,38,28,.93) 0%,rgba(8,38,28,.78) 48%,rgba(8,38,28,.34) 100%),url('https://images.unsplash.com/photo-1500382017468-9049fed747ef');background-position:center;background-size:cover}
+                .cj-farm-hero:after{position:absolute;z-index:-1;right:-130px;bottom:-260px;width:620px;height:620px;border:1px solid rgba(255,255,255,.2);border-radius:50%;box-shadow:0 0 0 48px rgba(255,255,255,.06),0 0 0 96px rgba(255,255,255,.04);content:""}
+                .cj-farm-hero-inner{display:grid;width:min(1180px,calc(100% - 32px));grid-template-columns:minmax(0,1.05fr) minmax(280px,.95fr);align-items:center;gap:42px;margin:auto}
+                .cj-farm-hero-copy{position:relative;z-index:1;max-width:650px}
+                .cj-farm-eyebrow{display:inline-flex;align-items:center;gap:9px;color:#e9c58f;font-size:11px;font-weight:900;letter-spacing:2px;text-transform:uppercase}
+                .cj-farm-eyebrow:before{width:24px;height:2px;background:#e9c58f;content:""}
+                .cj-farm-hero h1{max-width:650px;margin:17px 0 16px;color:#fff;font-family:Georgia,"Times New Roman",serif;font-size:clamp(40px,6vw,72px);font-weight:500;letter-spacing:-2px;line-height:1.02}
+                .cj-farm-hero-copy>p{max-width:570px;margin:0;color:rgba(255,255,255,.88);font-size:clamp(15px,1.7vw,18px);line-height:1.7}
+                .cj-farm-hero-actions{display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-top:27px}
+                .cj-farm-hero-cta{display:inline-flex;min-height:48px;align-items:center;justify-content:center;gap:10px;padding:0 19px;border:1px solid #f1c47f;border-radius:999px;background:#f1c47f;color:#203b31;font-size:13px;font-weight:900;text-decoration:none;transition:transform .18s ease,background .18s ease}
+                .cj-farm-hero-cta:hover{transform:translateY(-2px);background:#ffd891;color:#203b31}
+                .cj-farm-hero-promise{color:rgba(255,255,255,.78);font-size:12px}
+                .cj-farm-hero-art{position:relative;display:grid;min-height:330px;place-items:center}
+                .cj-farm-hero-art:before{position:absolute;inset:10% 7%;border:1px solid rgba(255,255,255,.32);border-radius:48% 52% 38% 62%/43% 38% 62% 57%;background:rgba(255,255,255,.08);content:""}
+                .cj-farm-hero-image{position:relative;z-index:1;width:min(100%,420px);height:300px;border:7px solid rgba(255,255,255,.84);border-radius:46% 46% 18px 18px;object-fit:cover;box-shadow:0 26px 65px rgba(0,0,0,.32);transform:rotate(2deg)}
+                .cj-farm-hero-image[hidden]{display:none}
+                .cj-farm-hero-stamp{position:absolute;right:0;bottom:14px;z-index:2;display:grid;width:112px;height:112px;place-content:center;border:1px solid rgba(255,255,255,.5);border-radius:50%;background:#f1c47f;color:#203b31;text-align:center;transform:rotate(8deg)}
+                .cj-farm-hero-stamp strong{font-family:Georgia,"Times New Roman",serif;font-size:18px}
+                .cj-farm-hero-stamp span{margin-top:3px;font-size:9px;font-weight:900;letter-spacing:1px;text-transform:uppercase}
+                .cj-farm-container{width:min(1180px,calc(100% - 32px));margin:44px auto 90px}
+                .cj-farm-layout{display:block}
                 .cj-farm-status{margin:0 0 16px;color:#5d6965;font-size:14px;line-height:1.6}
                 .cj-farm-status[data-state="error"]{color:#a52a21}
                 .cj-farm-retry{margin-left:8px;border:0;background:none;color:#087d79;font-weight:800;text-decoration:underline;cursor:pointer}
@@ -27,9 +43,19 @@
                 .cj-farm-add:disabled{background:#a8b4af;cursor:not-allowed}
                 .cj-farm-unavailable{color:#a52a21;font-size:12px;font-weight:800}
                 .cj-farm-empty{grid-column:1/-1;padding:32px;text-align:center;border:1px dashed #b9c8c1;border-radius:12px;background:#fff;color:#5d6965}
-                .cj-farm-order{position:sticky;top:96px;padding:20px;border:1px solid #e1e8e5;border-radius:12px;background:#fff;box-shadow:0 12px 30px rgba(21,35,31,.07)}
+                .cj-farm-modal{position:fixed;inset:0;z-index:11000;display:grid;place-items:center;overflow:auto;padding:20px;background:rgba(11,28,23,.64);backdrop-filter:blur(5px)}
+                .cj-farm-modal[hidden]{display:none!important}
+                .cj-farm-order{position:relative;box-sizing:border-box;width:min(520px,100%);max-height:min(90vh,820px);overflow:auto;padding:0 22px 22px;border:1px solid #e1e8e5;border-radius:20px;background:#fff;box-shadow:0 24px 80px rgba(0,0,0,.28);overscroll-behavior:contain}
+                .cj-farm-modal-header{position:sticky;top:0;z-index:2;display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin:0 -22px 14px;padding:21px 22px 14px;border-bottom:1px solid #edf1ee;background:#fff}
                 .cj-farm-order h2{margin:0 0 4px;font-size:21px}
                 .cj-farm-order-intro{margin:0 0 16px;color:#687b75;font-size:12px;line-height:1.5}
+                .cj-farm-modal-close{display:grid;width:38px;height:38px;flex:0 0 38px;place-items:center;border:1px solid #e0e8e3;border-radius:50%;background:#f5f8f6;color:#294a3d;font-size:25px;line-height:1;cursor:pointer}
+                .cj-farm-modal-close:hover{background:#e8f2ec}
+                .cj-farm-cart-trigger{position:fixed;right:24px;bottom:calc(22px + env(safe-area-inset-bottom));z-index:1090;display:inline-flex;min-height:60px;align-items:center;gap:11px;padding:0 21px;border:1px solid rgba(255,255,255,.32);border-radius:999px;background:linear-gradient(135deg,#087d79,#125c59);box-shadow:0 14px 35px rgba(8,76,72,.32);color:#fff;font-size:14px;font-weight:850;cursor:pointer;transition:transform .18s ease,box-shadow .18s ease}
+                .cj-farm-cart-trigger:hover{transform:translateY(-3px);box-shadow:0 19px 42px rgba(8,76,72,.4)}
+                .cj-farm-cart-trigger:focus-visible,.cj-farm-modal-close:focus-visible,.cj-farm-quantity button:focus-visible,.cj-farm-remove:focus-visible,.cj-farm-place:focus-visible{outline:3px solid #f36b21;outline-offset:3px}
+                .cj-farm-cart-icon{width:23px;height:23px;flex:0 0 23px}
+                .cj-farm-cart-count{display:grid;min-width:25px;height:25px;place-items:center;padding:0 6px;border-radius:999px;background:#f1c47f;color:#26382d;font-size:12px;font-weight:900}
                 .cj-farm-cart{display:grid;gap:10px;margin-bottom:14px}
                 .cj-farm-cart-empty{padding:14px;border:1px dashed #d1dcd6;border-radius:8px;color:#687b75;font-size:13px;text-align:center}
                 .cj-farm-cart-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px 0;border-bottom:1px solid #edf1ee}
@@ -52,51 +78,79 @@
                 .cj-farm-success h2{margin:0 0 8px;color:#176447}
                 .cj-farm-success p{margin:5px 0;color:#4f6259;font-size:14px;line-height:1.55}
                 .cj-farm-back{display:inline-flex;margin-top:10px;color:#087d79;font-size:13px;font-weight:800;text-decoration:underline}
-                @media(max-width:980px){.cj-farm-layout{grid-template-columns:minmax(0,1fr) 310px}.cj-farm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-                @media(max-width:760px){.cj-farm-container{width:calc(100% - 24px);margin:28px auto 56px}.cj-farm-layout{grid-template-columns:1fr}.cj-farm-order{position:static;grid-row:1}.cj-farm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-farm-photo{height:160px}.cj-farm-body{padding:13px}.cj-farm-body h2{font-size:16px}.cj-farm-description{font-size:12px}.cj-farm-card-footer{align-items:flex-start;flex-direction:column}.cj-farm-add{width:100%}}
+                @media(max-width:760px){.cj-farm-hero{min-height:0;padding:52px 0 34px}.cj-farm-hero-inner{width:calc(100% - 28px);grid-template-columns:1fr;gap:22px}.cj-farm-hero-copy{max-width:600px}.cj-farm-hero h1{font-size:clamp(39px,11vw,58px);letter-spacing:-1.5px}.cj-farm-hero-copy>p{font-size:15px}.cj-farm-hero-art{min-height:220px}.cj-farm-hero-image{width:min(82%,360px);height:205px;border-width:5px}.cj-farm-hero-stamp{right:7%;bottom:3px;width:88px;height:88px}.cj-farm-hero-stamp strong{font-size:15px}.cj-farm-container{width:calc(100% - 24px);margin:28px auto 72px}.cj-farm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-farm-photo{height:160px}.cj-farm-body{padding:13px}.cj-farm-body h2{font-size:16px}.cj-farm-description{font-size:12px}.cj-farm-card-footer{align-items:flex-start;flex-direction:column}.cj-farm-add{width:100%}.cj-farm-modal{align-items:end;padding:0}.cj-farm-order{width:100%;max-height:92vh;max-height:92dvh;padding:0 18px max(18px,env(safe-area-inset-bottom));border-radius:20px 20px 0 0}.cj-farm-modal-header{margin-right:-18px;margin-left:-18px;padding:18px}.cj-farm-cart-trigger{right:14px;bottom:calc(14px + env(safe-area-inset-bottom));width:56px;min-height:56px;justify-content:center;gap:0;padding:0;border-radius:50%}.cj-farm-cart-label{display:none}.cj-farm-cart-count{position:absolute;top:-4px;right:-4px;border:2px solid #fff}}
                 @media(max-width:420px){.cj-farm-grid{grid-template-columns:1fr}.cj-farm-photo{height:210px}.cj-farm-card-footer{align-items:center;flex-direction:row}.cj-farm-add{width:auto}}
+                @media(prefers-reduced-motion:reduce){.cj-farm-cart-trigger,.cj-farm-hero-cta{transition:none}}
             </style>
             <main class="cj-farm-page">
+                <section class="cj-farm-hero" aria-labelledby="cjFarmHeroTitle">
+                    <div class="cj-farm-hero-inner">
+                        <div class="cj-farm-hero-copy">
+                            <span class="cj-farm-eyebrow">Kalitusi Farm · Fort Portal</span>
+                            <h1 id="cjFarmHeroTitle">Fresh from our farm, grown with care.</h1>
+                            <p>Explore the farm products our team is growing and preparing for your table. See current prices and availability, then place your order right here.</p>
+                            <div class="cj-farm-hero-actions">
+                                <a class="cj-farm-hero-cta" href="#cjFarmProducts">Shop farm products <span aria-hidden="true">↓</span></a>
+                                <span class="cj-farm-hero-promise">Live catalog from the Kalitusi Admin Portal</span>
+                            </div>
+                        </div>
+                        <div class="cj-farm-hero-art" aria-hidden="true">
+                            <img class="cj-farm-hero-image" id="cjFarmHeroImage" alt="" hidden="hidden"/>
+                            <div class="cj-farm-hero-stamp"><strong>Our Farm</strong><span>Kalitusi grown</span></div>
+                        </div>
+                    </div>
+                </section>
                 <div class="cj-farm-container">
-                    <header class="cj-farm-heading">
-                        <span class="cj-farm-eyebrow">From our farm</span>
-                        <h1>Our Farm</h1>
-                        <p>Browse farm products managed by Kalitusi. Availability and prices are checked against the Admin Portal when you place an order. Our team will contact you to confirm fulfillment and payment.</p>
-                    </header>
                     <div class="cj-farm-layout">
                         <section aria-label="Farm products">
                             <p class="cj-farm-status" id="cjFarmStatus" role="status" aria-live="polite">Loading farm products…</p>
                             <div class="cj-farm-grid" id="cjFarmProducts"></div>
                         </section>
-                        <aside class="cj-farm-order" aria-label="Farm order">
-                            <div id="cjFarmOrderPanel">
-                                <h2>Your order</h2>
-                                <p class="cj-farm-order-intro">Prices and stock are confirmed by the Admin Portal when you submit.</p>
-                                <div class="cj-farm-cart" id="cjFarmCart"></div>
-                                <div class="cj-farm-total"><span>Estimated total</span><strong id="cjFarmTotal">UGX 0</strong></div>
-                                <form class="cj-farm-form" id="cjFarmForm">
-                                    <label class="cj-farm-field">Full name<input name="guest_name" maxlength="120" autocomplete="name" required="required"/></label>
-                                    <label class="cj-farm-field">Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" required="required"/></label>
-                                    <label class="cj-farm-field">Email<input name="email" type="email" maxlength="254" autocomplete="email" required="required"/></label>
-                                    <label class="cj-farm-field">Preferred payment method
-                                        <select name="payment_method">
-                                            <option value="cash">Cash</option>
-                                            <option value="card_at_counter">Card</option>
-                                        </select>
-                                    </label>
-                                    <label class="cj-farm-field">Collection or delivery details<textarea name="note" maxlength="2000" placeholder="Tell us how you would like to receive your order."></textarea></label>
-                                    <p class="cj-farm-error" id="cjFarmError" role="alert" aria-live="polite"></p>
-                                    <button class="cj-farm-place" id="cjFarmPlace" type="submit" disabled="disabled">Place farm order</button>
-                                </form>
-                            </div>
-                            <div class="cj-farm-success" id="cjFarmSuccess" hidden="hidden" role="status" aria-live="polite">
-                                <h2>Order received</h2>
-                                <p id="cjFarmSuccessMessage"></p>
-                                <p>Our team will contact you using the details provided to confirm your order. Payment is recorded by Kalitusi staff in the Admin Portal.</p>
-                                <a class="cj-farm-back" href="/our-farm">Continue browsing farm products</a>
-                            </div>
-                        </aside>
                     </div>
+                </div>
+                <button class="cj-farm-cart-trigger" id="cjFarmCartTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="cjFarmModal" aria-label="Open your order, 0 items">
+                    <svg class="cj-farm-cart-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 4h2l2.2 10.1a2 2 0 0 0 2 1.6h8.5a2 2 0 0 0 1.9-1.4L22 8H6"/>
+                        <circle cx="10" cy="20" r="1.2"/>
+                        <circle cx="18" cy="20" r="1.2"/>
+                    </svg>
+                    <span class="cj-farm-cart-label">Your order</span>
+                    <span class="cj-farm-cart-count" id="cjFarmCartCount" aria-live="polite">0</span>
+                </button>
+                <div class="cj-farm-modal" id="cjFarmModal" hidden="hidden">
+                    <section class="cj-farm-order" role="dialog" aria-modal="true" aria-labelledby="cjFarmOrderTitle" aria-describedby="cjFarmOrderIntro" tabindex="-1">
+                        <header class="cj-farm-modal-header">
+                            <div>
+                                <h2 id="cjFarmOrderTitle">Your order</h2>
+                                <p class="cj-farm-order-intro" id="cjFarmOrderIntro">Prices and stock are confirmed by the Admin Portal when you submit.</p>
+                            </div>
+                            <button class="cj-farm-modal-close" id="cjFarmModalClose" type="button" aria-label="Close your order">×</button>
+                        </header>
+                        <div id="cjFarmOrderPanel">
+                            <div class="cj-farm-cart" id="cjFarmCart"></div>
+                            <div class="cj-farm-total"><span>Estimated total</span><strong id="cjFarmTotal">UGX 0</strong></div>
+                            <form class="cj-farm-form" id="cjFarmForm">
+                                <label class="cj-farm-field">Full name<input name="guest_name" maxlength="120" autocomplete="name" required="required"/></label>
+                                <label class="cj-farm-field">Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" required="required"/></label>
+                                <label class="cj-farm-field">Email<input name="email" type="email" maxlength="254" autocomplete="email" required="required"/></label>
+                                <label class="cj-farm-field">Preferred payment method
+                                    <select name="payment_method">
+                                        <option value="cash">Cash</option>
+                                        <option value="card_at_counter">Card</option>
+                                    </select>
+                                </label>
+                                <label class="cj-farm-field">Collection or delivery details<textarea name="note" maxlength="2000" placeholder="Tell us how you would like to receive your order."></textarea></label>
+                                <p class="cj-farm-error" id="cjFarmError" role="alert" aria-live="polite"></p>
+                                <button class="cj-farm-place" id="cjFarmPlace" type="submit" disabled="disabled">Place farm order</button>
+                            </form>
+                        </div>
+                        <div class="cj-farm-success" id="cjFarmSuccess" hidden="hidden" role="status" aria-live="polite">
+                            <h2>Order received</h2>
+                            <p id="cjFarmSuccessMessage"></p>
+                            <p>Our team will contact you using the details provided to confirm your order. Payment is recorded by Kalitusi staff in the Admin Portal.</p>
+                            <a class="cj-farm-back" href="/our-farm">Continue browsing farm products</a>
+                        </div>
+                    </section>
                 </div>
             </main>
             <script>
@@ -108,9 +162,16 @@
                     var statusNode=document.getElementById('cjFarmStatus');
                     var cartNode=document.getElementById('cjFarmCart');
                     var totalNode=document.getElementById('cjFarmTotal');
+                    var cartCountNode=document.getElementById('cjFarmCartCount');
+                    var cartTrigger=document.getElementById('cjFarmCartTrigger');
+                    var cartModal=document.getElementById('cjFarmModal');
+                    var modalClose=document.getElementById('cjFarmModalClose');
+                    var heroImage=document.getElementById('cjFarmHeroImage');
+                    var dialog=document.querySelector('#cjFarmModal [role="dialog"]');
                     var errorNode=document.getElementById('cjFarmError');
                     var placeButton=document.getElementById('cjFarmPlace');
                     var form=document.getElementById('cjFarmForm');
+                    var previousBodyOverflow='';
 
                     function formatUGX(value){return 'UGX '+Number(value||0).toLocaleString('en-UG');}
                     function showStatus(message,state){
@@ -118,6 +179,47 @@
                         statusNode.dataset.state=state||'';
                     }
                     function showError(message){errorNode.textContent=message||'';}
+                    function openCartModal(){
+                        cartModal.hidden=false;
+                        cartTrigger.setAttribute('aria-expanded','true');
+                        previousBodyOverflow=document.body.style.overflow;
+                        document.body.style.overflow='hidden';
+                        modalClose.focus();
+                    }
+                    function closeCartModal(){
+                        if(cartModal.hidden)return;
+                        cartModal.hidden=true;
+                        cartTrigger.setAttribute('aria-expanded','false');
+                        document.body.style.overflow=previousBodyOverflow;
+                        cartTrigger.focus();
+                    }
+                    function trapModalFocus(event){
+                        if(event.key==='Escape'){
+                            event.preventDefault();
+                            closeCartModal();
+                            return;
+                        }
+                        if(event.key!=='Tab')return;
+                        var focusable=Array.prototype.filter.call(
+                            dialog.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]'),
+                            function(element){return element.getClientRects().length>0;}
+                        );
+                        if(!focusable.length){
+                            event.preventDefault();
+                            dialog.focus();
+                            return;
+                        }
+                        var first=focusable[0],last=focusable[focusable.length-1];
+                        if(event.shiftKey){
+                            if(document.activeElement===first){
+                                event.preventDefault();
+                                last.focus();
+                            }
+                        }else if(document.activeElement===last){
+                            event.preventDefault();
+                            first.focus();
+                        }
+                    }
                     function uuid(){
                         if(window.crypto){
                             if(window.crypto.randomUUID)return window.crypto.randomUUID();
@@ -208,9 +310,10 @@
                     }
                     function renderCart(){
                         cartNode.replaceChildren();
-                        var total=0,hasUnavailable=false,hasItems=false;
+                        var total=0,itemCount=0,hasUnavailable=false,hasItems=false;
                         Object.keys(cart).forEach(function(slug){
                             var quantity=cart[slug];
+                            itemCount+=quantity;
                             var product=products.find(function(row){return row.slug===slug;});
                             hasItems=true;
                             var row=document.createElement('div');
@@ -249,6 +352,11 @@
                             cartNode.appendChild(empty);
                         }
                         totalNode.textContent=formatUGX(total);
+                        cartCountNode.textContent=itemCount>99?'99+':String(itemCount);
+                        cartTrigger.setAttribute(
+                            'aria-label',
+                            'Open your order, '+itemCount+' '+(itemCount===1?'item':'items')
+                        );
                         if(cartProblem)showError(cartProblem);
                         placeButton.disabled=busy||!hasItems||hasUnavailable||Boolean(cartProblem);
                     }
@@ -329,6 +437,12 @@
                         var button=event.target.closest('button[data-action]');
                         if(button)updateQuantity(button.dataset.slug,button.dataset.action);
                     });
+                    cartTrigger.addEventListener('click',openCartModal);
+                    modalClose.addEventListener('click',closeCartModal);
+                    cartModal.addEventListener('click',function(event){
+                        if(event.target===cartModal)closeCartModal();
+                    });
+                    cartModal.addEventListener('keydown',trapModalFocus);
                     form.addEventListener('submit',async function(event){
                         event.preventDefault();
                         if(busy||placeButton.disabled)return;
@@ -383,6 +497,9 @@
                         })
                         .then(function(data){
                             products=data.products;
+                            var heroProduct=products.find(function(product){return product.image;});
+                            if(heroProduct)heroImage.src=heroProduct.image;
+                            if(heroProduct)heroImage.hidden=false;
                             renderProducts();
                             renderCart();
                             showStatus(products.length?'Live farm availability loaded from Kalitusi Admin.':'No farm products are currently published.');
