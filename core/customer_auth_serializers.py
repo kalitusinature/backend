@@ -34,5 +34,13 @@ class CustomerLoginSerializer(serializers.Serializer):
     password = serializers.CharField(trim_whitespace=False, write_only=True)
 
 
+class CustomerGoogleLoginSerializer(serializers.Serializer):
+    credential = serializers.CharField(
+        max_length=8192,
+        trim_whitespace=False,
+        write_only=True,
+    )
+
+
 class StaffLoginHandoffSerializer(serializers.Serializer):
     code = serializers.CharField(min_length=32, max_length=128, trim_whitespace=False)

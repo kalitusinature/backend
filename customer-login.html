@@ -16,6 +16,12 @@
                 .cj-auth-submit:hover:not(:disabled){background:#006f75}
                 .cj-auth-submit:disabled{opacity:.6;cursor:wait}
                 .cj-auth-message{min-height:20px;margin:0;color:#a63d36;font-size:12px;line-height:1.5}
+                .cj-google-signin{display:grid;justify-items:center;gap:12px;margin:4px 0 20px}
+                .cj-google-signin[hidden],.cj-google-notice[hidden]{display:none}
+                .cj-google-divider{display:flex;align-items:center;gap:12px;width:100%;color:#849189;font-size:11px}
+                .cj-google-divider:before,.cj-google-divider:after{height:1px;flex:1;background:#e1e9e5;content:""}
+                .cj-google-button{min-height:40px}
+                .cj-google-notice{margin:0 0 18px;color:#718079;font-size:12px;line-height:1.5;text-align:center}
                 .cj-auth-footer{margin:18px 0 0;color:#718079;font-size:12px;line-height:1.6}
                 .cj-auth-footer a{color:#007a80;font-weight:700;text-decoration:none}
                 .cj-auth-footer a:hover{text-decoration:underline}
@@ -28,6 +34,11 @@
                         <div class="cj-auth-eyebrow">YOUR KALITUSI ACCOUNT</div>
                         <h1 id="cjCustomerLoginTitle">Welcome back</h1>
                         <p class="cj-auth-intro">Sign in to save your contact details for checkout, cottage requests, and other guest forms.</p>
+                        <div class="cj-google-signin" id="cjGoogleSignIn" hidden="hidden">
+                            <span class="cj-google-divider">or continue with</span>
+                            <div class="cj-google-button" id="cjGoogleSignInButton"></div>
+                        </div>
+                        <p class="cj-google-notice" id="cjGoogleSignInNotice" role="status" aria-live="polite" hidden="hidden"></p>
                         <form class="cj-auth-form" id="cjCustomerLoginForm">
                             <label class="cj-auth-field">Email or staff username
                                 <input name="identifier" type="text" maxlength="254" autocomplete="username" required="required" placeholder="you@example.com"/>
@@ -49,6 +60,10 @@
                     var message=document.getElementById('cjCustomerLoginMessage');
                     var button=form.querySelector('button[type="submit"]');
                     var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                    var googleSection=document.getElementById('cjGoogleSignIn');
+                    var googleButton=document.getElementById('cjGoogleSignInButton');
+                    var googleNotice=document.getElementById('cjGoogleSignInNotice');
+                    var googleSignInInProgress=false;
                     var signupLink=document.getElementById('cjCustomerSignupLink');
                     var next=new URLSearchParams(window.location.search).get('next');
                     if(next)signupLink.href='/customer-signup?next='+encodeURIComponent(next);
@@ -81,6 +96,83 @@
                         }
                         window.location.assign(getReturnPath());
                     }
+
+                    function showGoogleNotice(text){
+                        googleNotice.textContent=text;
+                        googleNotice.hidden=false;
+                    }
+
+                    async function completeGoogleSignIn(response){
+                        if(googleSignInInProgress)return;
+                        if(!response||!response.credential){
+                            message.textContent='Google sign-in did not return a credential. Please try again.';
+                            return;
+                        }
+                        googleSignInInProgress=true;
+                        button.disabled=true;
+                        message.classList.add('is-loading');
+                        message.textContent='Signing you in with Google…';
+                        try{
+                            var result=await fetch(apiBase+'/customer/auth/google/',{
+                                method:'POST',
+                                headers:{Accept:'application/json','Content-Type':'application/json'},
+                                body:JSON.stringify({credential:response.credential})
+                            });
+                            var data=await result.json().catch(function(){return {};});
+                            if(!result.ok)throw new Error(typeof data.detail==='string'?data.detail:'Google sign-in failed. Please try again.');
+                            completeSignIn(data);
+                        }catch(error){
+                            message.classList.remove('is-loading');
+                            message.textContent=error instanceof Error?error.message:'Could not sign in with Google. Check your connection and try again.';
+                            button.disabled=false;
+                            googleSignInInProgress=false;
+                        }
+                    }
+
+                    function loadGoogleSignIn(clientId){
+                        var script=document.createElement('script');
+                        script.src='https://accounts.google.com/gsi/client';
+                        script.async=true;
+                        script.defer=true;
+                        script.onload=function(){
+                            if(!window.google||!window.google.accounts||!window.google.accounts.id){
+                                showGoogleNotice('Google sign-in is currently unavailable. Please use email and password.');
+                                return;
+                            }
+                            googleSection.hidden=false;
+                            window.google.accounts.id.initialize({
+                                client_id:clientId,
+                                callback:completeGoogleSignIn
+                            });
+                            window.google.accounts.id.renderButton(googleButton,{
+                                theme:'outline',
+                                size:'large',
+                                text:'continue_with',
+                                shape:'rectangular',
+                                width:Math.min(400,Math.max(220,googleButton.clientWidth))
+                            });
+                        };
+                        script.onerror=function(){
+                            showGoogleNotice('Google sign-in is currently unavailable. Please use email and password.');
+                        };
+                        document.head.appendChild(script);
+                    }
+
+                    fetch(apiBase+'/customer/auth/google/config/',{headers:{Accept:'application/json'}})
+                        .then(function(response){
+                            if(!response.ok)throw new Error('Google sign-in configuration could not be loaded.');
+                            return response.json();
+                        })
+                        .then(function(config){
+                            if(typeof config.client_id==='string'&amp;&amp;config.client_id.trim()){
+                                loadGoogleSignIn(config.client_id.trim());
+                            }else{
+                                showGoogleNotice('Google sign-in is currently unavailable. Please use email and password.');
+                            }
+                        })
+                        .catch(function(){
+                            showGoogleNotice('Google sign-in is currently unavailable. Please use email and password.');
+                        });
 
                     form.addEventListener('submit',async function(event){
                         event.preventDefault();

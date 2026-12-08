@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import check_password
 from django.test import override_settings
@@ -22,6 +24,13 @@ class CustomerAccountApiTests(APITestCase):
     def setUp(self):
         self.signup_url = "/api/v1/customer/auth/signup/"
         self.login_url = "/api/v1/customer/auth/login/"
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="google-client-id")
+    def test_google_sign_in_config_returns_only_the_public_client_id(self):
+        response = self.client.get("/api/v1/customer/auth/google/config/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"client_id": "google-client-id"})
 
     def test_customer_can_sign_up_sign_in_load_profile_and_sign_out(self):
         response = self.client.post(
@@ -176,3 +185,130 @@ class CustomerAccountApiTests(APITestCase):
             format="json",
         )
         self.assertEqual(invalid_handoff.status_code, 400)
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="google-client-id")
+    @patch("core.customer_auth_api_views.id_token.verify_oauth2_token")
+    def test_google_sign_in_creates_a_customer_and_returns_a_customer_token(
+        self, verify_google_token
+    ):
+        verify_google_token.return_value = {
+            "email": "Guest@Example.com",
+            "email_verified": True,
+            "name": "Google Guest",
+        }
+
+        response = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "google-id-token"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        verify_google_token.assert_called_once()
+        self.assertEqual(
+            verify_google_token.call_args.kwargs["audience"],
+            "google-client-id",
+        )
+        user = User.objects.get(username="guest@example.com")
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.has_usable_password())
+        profile = CustomerProfile.objects.get(user=user)
+        self.assertEqual(profile.full_name, "Google Guest")
+        self.assertEqual(profile.phone, "")
+        self.assertEqual(response.data["account_type"], "customer")
+        self.assertEqual(response.data["profile"]["email"], user.email)
+        self.assertTrue(Token.objects.filter(key=response.data["token"], user=user).exists())
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="google-client-id")
+    @patch("core.customer_auth_api_views.id_token.verify_oauth2_token")
+    def test_google_sign_in_uses_matching_customer_and_preserves_profile(
+        self, verify_google_token
+    ):
+        user = User.objects.create_user(
+            username="guest@example.com",
+            email="guest@example.com",
+            password="Guest-Account-Password-849!",
+        )
+        CustomerProfile.objects.create(
+            user=user,
+            full_name="Existing Guest",
+            phone="+256700000001",
+        )
+        verify_google_token.return_value = {
+            "email": "GUEST@example.com",
+            "email_verified": True,
+            "name": "Google Name",
+        }
+
+        response = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "google-id-token"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(response.data["profile"]["name"], "Existing Guest")
+        self.assertEqual(response.data["profile"]["phone"], "+256700000001")
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="google-client-id")
+    @patch("core.customer_auth_api_views.id_token.verify_oauth2_token")
+    def test_google_sign_in_rejects_unverified_emails_and_staff_accounts(
+        self, verify_google_token
+    ):
+        verify_google_token.return_value = {
+            "email": "guest@example.com",
+            "email_verified": False,
+        }
+        unverified = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "google-id-token"},
+            format="json",
+        )
+        self.assertEqual(unverified.status_code, 401)
+        self.assertFalse(User.objects.filter(username="guest@example.com").exists())
+
+        User.objects.create_user(
+            username="staff@example.com",
+            email="staff@example.com",
+            password="Staff-Account-Password-849!",
+            is_staff=True,
+        )
+        verify_google_token.return_value = {
+            "email": "staff@example.com",
+            "email_verified": True,
+        }
+        staff_response = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "google-id-token"},
+            format="json",
+        )
+        self.assertEqual(staff_response.status_code, 403)
+        self.assertNotIn("token", staff_response.data)
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="")
+    def test_google_sign_in_requires_client_id_configuration(self):
+        response = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "google-id-token"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 503)
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="google-client-id")
+    @patch(
+        "core.customer_auth_api_views.id_token.verify_oauth2_token",
+        side_effect=ValueError("Invalid token"),
+    )
+    def test_google_sign_in_rejects_an_invalid_google_credential(
+        self, verify_google_token
+    ):
+        response = self.client.post(
+            "/api/v1/customer/auth/google/",
+            {"credential": "invalid-id-token"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("token", response.data)
+        self.assertFalse(User.objects.exists())

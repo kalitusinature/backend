@@ -195,6 +195,7 @@ REST_FRAMEWORK = {
         "reservation_create": "10/hour",
         "customer_signup": "5/hour",
         "customer_login": "10/hour",
+        "customer_google_login": "10/hour",
         "staff_handoff_exchange": "20/hour",
         "staff_login": "10/hour",
         "staff_password_reset_request": "5/hour",
@@ -203,6 +204,8 @@ REST_FRAMEWORK = {
         "receipt_verification": "60/hour",
     },
 }
+
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 
 ADMIN_PORTAL_URL = os.environ.get(
     "ADMIN_PORTAL_URL", "https://admin.kalitusi.com"

@@ -26,6 +26,13 @@ Set `CLOUDINARY_NAME`, `CLOUDINARY_KEY`, and `CLOUDINARY_SECRET` in the local
 `.env` file to enable product and lodge image uploads. Keep the Cloudinary API
 secret out of source control.
 
+Google sign-in uses a Google OAuth **Web application** client ID. Set its
+`GOOGLE_OAUTH_CLIENT_ID` in the local `.env` file and configure the storefront
+origins as authorized JavaScript origins in Google Cloud. The client ID is
+public; do not put a client secret in the website. Google sign-in creates a
+customer account on first use, requires a verified Google email, and does not
+grant staff access.
+
 ## Neon PostgreSQL
 
 Django reads `DATABASE_URL` from the root `.env` file or the deployment
@@ -51,7 +58,8 @@ Django migrations creates tables but does not copy catalog or order data.
 7. Active staff login accounts can use Messages without an employee-record link. When a login is linked to an employee record, the directory shows the employee name and department; otherwise it shows the account name and username.
 8. Open `/staff/` on the deployed service and add menu categories, products, and lodge/cottage inventory.
 9. Add the final Render service origin to `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` if it differs from the value in `render.yaml`.
-10. Configure the Odoo frontend to use the deployed service base URL as `window.CJ_API_BASE_URL`. Do not put database credentials or Django secrets in Odoo.
+10. Set `GOOGLE_OAUTH_CLIENT_ID` on the Render service and add each live storefront origin as an authorized JavaScript origin in Google Cloud.
+11. Configure the Odoo frontend to use the deployed service base URL as `window.CJ_API_BASE_URL`. Do not put database credentials or Django secrets in Odoo.
 
 Debug mode is always disabled on Render, even if its `DEBUG` environment variable is accidentally set to `true`.
 

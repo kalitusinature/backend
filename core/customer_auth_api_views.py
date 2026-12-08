@@ -2,6 +2,9 @@ import hashlib
 import secrets
 from datetime import timedelta
 
+from google.auth.exceptions import GoogleAuthError, TransportError
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2 import id_token
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.db import IntegrityError, transaction
@@ -16,6 +19,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .customer_auth_serializers import (
+    CustomerGoogleLoginSerializer,
     CustomerLoginSerializer,
     CustomerSignupSerializer,
     StaffLoginHandoffSerializer,
@@ -25,6 +29,14 @@ from .models import CustomerProfile, StaffLoginHandoff, StaffProfile
 
 User = get_user_model()
 HANDOFF_LIFETIME = timedelta(minutes=2)
+
+
+class CustomerGoogleConfig(APIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+
+    def get(self, request):
+        return Response({"client_id": settings.GOOGLE_OAUTH_CLIENT_ID})
 
 
 def customer_profile_data(user):
@@ -159,6 +171,120 @@ class CustomerLogin(APIView):
                 "account_type": "customer",
                 "token": token.key,
                 "profile": profile,
+            }
+        )
+
+
+class CustomerGoogleLogin(APIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "customer_google_login"
+
+    def post(self, request):
+        client_id = settings.GOOGLE_OAUTH_CLIENT_ID
+        if not client_id:
+            return Response(
+                {"detail": "Google sign-in is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        serializer = CustomerGoogleLoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            claims = id_token.verify_oauth2_token(
+                serializer.validated_data["credential"],
+                GoogleAuthRequest(),
+                audience=client_id,
+            )
+        except TransportError:
+            return Response(
+                {"detail": "Google sign-in is temporarily unavailable. Try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except (GoogleAuthError, ValueError):
+            return Response(
+                {"detail": "The Google sign-in credential is invalid or expired."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        email = claims.get("email")
+        if (
+            not isinstance(email, str)
+            or not email.strip()
+            or claims.get("email_verified") is not True
+        ):
+            return Response(
+                {"detail": "Google sign-in requires a verified email address."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        email = email.strip().casefold()
+        google_name = claims.get("name")
+        full_name = (
+            google_name.strip()[:120]
+            if isinstance(google_name, str) and google_name.strip()
+            else email
+        )
+
+        try:
+            with transaction.atomic():
+                email_users = list(
+                    User._default_manager.filter(email__iexact=email)
+                    .order_by("pk")[:2]
+                )
+                if len(email_users) > 1:
+                    return Response(
+                        {"detail": "This email is linked to multiple accounts. Contact support."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                user = email_users[0] if email_users else None
+                if user is not None:
+                    if user.is_staff or not user.is_active:
+                        return Response(
+                            {"detail": "This account cannot sign in as a customer."},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+                    profile, _ = CustomerProfile.objects.get_or_create(
+                        user=user,
+                        defaults={"full_name": full_name, "phone": ""},
+                    )
+                else:
+                    if User._default_manager.filter(username__iexact=email).exists():
+                        return Response(
+                            {"detail": "This email is already used by another account."},
+                            status=status.HTTP_409_CONFLICT,
+                        )
+                    user = User._default_manager.create_user(
+                        username=email,
+                        email=email,
+                        password=None,
+                        is_staff=False,
+                        is_superuser=False,
+                        is_active=True,
+                    )
+                    profile = CustomerProfile.objects.create(
+                        user=user,
+                        full_name=full_name,
+                        phone="",
+                    )
+                token, _ = Token.objects.get_or_create(user=user)
+        except IntegrityError:
+            return Response(
+                {"detail": "An account already uses this email. Please try signing in again."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        return Response(
+            {
+                "account_type": "customer",
+                "token": token.key,
+                "profile": {
+                    "name": profile.full_name,
+                    "email": user.email,
+                    "phone": profile.phone,
+                },
             }
         )
 

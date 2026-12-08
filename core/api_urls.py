@@ -10,6 +10,8 @@ from .chat_api_views import (
 )
 from .customer_auth_api_views import (
     CustomerAccount,
+    CustomerGoogleConfig,
+    CustomerGoogleLogin,
     CustomerLogin,
     CustomerLogout,
     CustomerSignup,
@@ -108,6 +110,16 @@ from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiry
 
 urlpatterns = [
     path("customer/auth/signup/", CustomerSignup.as_view(), name="customer_signup"),
+    path(
+        "customer/auth/google/config/",
+        CustomerGoogleConfig.as_view(),
+        name="customer_google_config",
+    ),
+    path(
+        "customer/auth/google/",
+        CustomerGoogleLogin.as_view(),
+        name="customer_google_login",
+    ),
     path("customer/auth/login/", CustomerLogin.as_view(), name="customer_login"),
     path("customer/auth/logout/", CustomerLogout.as_view(), name="customer_logout"),
     path("customer/account/", CustomerAccount.as_view(), name="customer_account"),

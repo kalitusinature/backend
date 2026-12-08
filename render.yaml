@@ -57,6 +57,8 @@ services:
         value: https://api.kalitusi.com/api/v1/receipts/verify
       - key: ADMIN_PORTAL_URL
         value: https://admin.kalitusi.com
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
       - key: VAPID_PUBLIC_KEY
         sync: false
       - key: VAPID_PRIVATE_KEY
