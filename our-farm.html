@@ -119,12 +119,14 @@
                     }
                     function showError(message){errorNode.textContent=message||'';}
                     function uuid(){
-                        if(window.crypto&amp;&amp;window.crypto.randomUUID)return window.crypto.randomUUID();
+                        if(window.crypto){
+                            if(window.crypto.randomUUID)return window.crypto.randomUUID();
+                        }
                         if(!window.crypto||!window.crypto.getRandomValues)throw new Error('Secure order submission is unavailable in this browser.');
                         var bytes=new Uint8Array(16);
                         window.crypto.getRandomValues(bytes);
-                        bytes[6]=(bytes[6]&amp;15)|64;
-                        bytes[8]=(bytes[8]&amp;63)|128;
+                        bytes[6]=(bytes[6]%16)+64;
+                        bytes[8]=(bytes[8]%64)+128;
                         var value=Array.prototype.map.call(bytes,function(byte){return byte.toString(16).padStart(2,'0');}).join('');
                         return value.slice(0,8)+'-'+value.slice(8,12)+'-'+value.slice(12,16)+'-'+value.slice(16,20)+'-'+value.slice(20);
                     }
@@ -138,7 +140,11 @@
                             if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid saved cart.');
                             Object.keys(value).forEach(function(slug){
                                 var quantity=Number(value[slug]);
-                                if(Number.isInteger(quantity)&amp;&amp;quantity>0&amp;&amp;quantity&lt;=99)cart[slug]=quantity;
+                                if(Number.isInteger(quantity)){
+                                    if(quantity>0){
+                                        if(!(quantity>99))cart[slug]=quantity;
+                                    }
+                                }
                             });
                         }catch(error){cartProblem='Your saved cart could not be read. Clear this site’s saved cart and try again.';}
                     }
@@ -251,23 +257,29 @@
                         else if(action==='increase')cart[slug]=Math.min(99,(cart[slug]||0)+1);
                         else if(action==='decrease'){
                             cart[slug]=(cart[slug]||0)-1;
-                            if(cart[slug]&lt;=0)delete cart[slug];
+                            if(!(cart[slug]>0))delete cart[slug];
                         }
                         saveCart();
                         renderCart();
                     }
                     function responseMessage(data){
-                        if(data&amp;&amp;typeof data.detail==='string')return data.detail;
-                        if(data&amp;&amp;typeof data==='object'){
-                            var message='';
-                            Object.keys(data).some(function(key){
-                                var value=data[key];
-                                if(typeof value==='string'){message=value;return true;}
-                                if(Array.isArray(value)&amp;&amp;value.length){message=String(value[0]);return true;}
-                                if(value&amp;&amp;typeof value==='object'){message=responseMessage(value);return true;}
-                                return false;
-                            });
-                            if(message)return message;
+                        if(data){
+                            if(typeof data.detail==='string')return data.detail;
+                            if(typeof data==='object'){
+                                var message='';
+                                Object.keys(data).some(function(key){
+                                    var value=data[key];
+                                    if(typeof value==='string'){message=value;return true;}
+                                    if(Array.isArray(value)){
+                                        if(value.length){message=String(value[0]);return true;}
+                                    }
+                                    if(value){
+                                        if(typeof value==='object'){message=responseMessage(value);return true;}
+                                    }
+                                    return false;
+                                });
+                                if(message)return message;
+                            }
                         }
                         return 'The order could not be submitted. Please retry.';
                     }
@@ -293,7 +305,9 @@
                                 if(field)field.value=pending.order[name]||'';
                             });
                             var paymentMethod=form.elements.namedItem('payment_method');
-                            if(paymentMethod&amp;&amp;pending.order.payment_method)paymentMethod.value=pending.order.payment_method;
+                            if(paymentMethod){
+                                if(pending.order.payment_method)paymentMethod.value=pending.order.payment_method;
+                            }
                         }catch(error){
                             try{localStorage.removeItem(pendingKey);}
                             catch(storageError){
