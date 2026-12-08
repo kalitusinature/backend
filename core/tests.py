@@ -69,11 +69,14 @@ from .push_notifications import notify_new_order, notify_new_reservation
 from .review_tokens import lodge_review_token, product_review_token
 from purchasing.models import (
     FinanceEmployee,
+    FinanceAccount,
     InventoryLocation,
     InventoryStockBalance,
     InventoryStockMovement,
     JournalEntry,
+    JournalLine,
     PurchasingItem,
+    PurchasingSettings,
     Recipe,
     RecipeIngredient,
     StockDeduction,
@@ -312,6 +315,130 @@ class PublicOrderingApiTests(TestCase):
         self.assertTrue(
             Category.objects.filter(name="Beverages", parent__name="Bar").exists()
         )
+
+    def test_farm_feed_uses_product_visibility_without_exposing_farm_in_menu(self):
+        farm_category = Category.objects.get(slug="farm-products")
+        farm_category.is_visible = True
+        farm_category.save(update_fields=("is_visible",))
+        farm_product = Product.objects.create(
+            name="Farm Tomatoes",
+            category=farm_category,
+            price_ugx=3500,
+        )
+        farm_product.categories.add(farm_category)
+        hidden_product = Product.objects.create(
+            name="Unpublished Farm Greens",
+            category=farm_category,
+            price_ugx=2500,
+            is_menu_visible=False,
+        )
+        hidden_product.categories.add(farm_category)
+
+        farm_response = self.client.get("/api/v1/farm/products/")
+        product_response = self.client.get("/api/v1/products/")
+        menu_response = self.client.get("/api/v1/odoo/menu/")
+        menu_order_response = self.client.post(
+            "/api/v1/orders/",
+            {
+                "guest_name": "A Guest",
+                "phone": "+256700000000",
+                "order_type": "dine_in",
+                "location": "Table 4",
+                "payment_method": "cash",
+                "items": [{"product": farm_product.slug, "quantity": 1}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(farm_response.status_code, 200)
+        farm_products = farm_response.data["products"]
+        self.assertEqual([row["id"] for row in farm_products], [farm_product.pk])
+        self.assertTrue(farm_products[0]["is_available"])
+        self.assertEqual(farm_products[0]["price"], 3500)
+        self.assertNotIn(
+            farm_category.pk,
+            {row["id"] for row in menu_response.data["categories"]},
+        )
+        self.assertNotIn(farm_product.pk, {row["id"] for row in product_response.data})
+        self.assertNotIn(
+            farm_product.pk,
+            {row["id"] for row in menu_response.data["products"]},
+        )
+        self.assertEqual(menu_order_response.status_code, 400)
+
+    def test_farm_order_uses_catalog_price_and_retries_idempotently(self):
+        farm_category = Category.objects.get(slug="farm-products")
+        farm_product = Product.objects.create(
+            name="Farm Eggs",
+            category=farm_category,
+            price_ugx=1800,
+        )
+        farm_product.categories.add(farm_category)
+        payload = {
+            "guest_name": "Farm Customer",
+            "phone": "+256700000000",
+            "email": "farm.customer@example.com",
+            "order_type": "farm_sale",
+            "location": "Farm",
+            "payment_method": "cash",
+            "submission_id": str(uuid.uuid4()),
+            "items": [{"product": farm_product.slug, "quantity": 3}],
+        }
+
+        first_response = self.client.post(
+            "/api/v1/orders/",
+            payload,
+            format="json",
+        )
+        retry_response = self.client.post(
+            "/api/v1/orders/",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 201, first_response.data)
+        self.assertEqual(retry_response.status_code, 200, retry_response.data)
+        self.assertEqual(first_response.data["number"], retry_response.data["number"])
+        order = Order.objects.get(number=first_response.data["number"])
+        self.assertEqual(order.order_type, Order.OrderType.FARM_SALE)
+        self.assertEqual(order.total_ugx, 5400)
+        self.assertEqual(Order.objects.filter(order_type=Order.OrderType.FARM_SALE).count(), 1)
+
+    def test_farm_orders_reject_hidden_or_nonfarm_products(self):
+        farm_category = Category.objects.get(slug="farm-products")
+        hidden_farm_product = Product.objects.create(
+            name="Hidden Farm Produce",
+            category=farm_category,
+            price_ugx=1000,
+            is_menu_visible=False,
+        )
+        hidden_farm_product.categories.add(farm_category)
+        payload = {
+            "guest_name": "Farm Customer",
+            "phone": "+256700000000",
+            "email": "farm.customer@example.com",
+            "order_type": "farm_sale",
+            "location": "Farm",
+            "submission_id": str(uuid.uuid4()),
+            "items": [{"product": hidden_farm_product.slug, "quantity": 1}],
+        }
+
+        hidden_response = self.client.post(
+            "/api/v1/orders/",
+            payload,
+            format="json",
+        )
+        payload["submission_id"] = str(uuid.uuid4())
+        payload["items"] = [{"product": self.product.slug, "quantity": 1}]
+        nonfarm_response = self.client.post(
+            "/api/v1/orders/",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(hidden_response.status_code, 400)
+        self.assertEqual(nonfarm_response.status_code, 400)
+        self.assertFalse(Order.objects.filter(order_type=Order.OrderType.FARM_SALE).exists())
 
     def test_odoo_menu_feed_includes_hierarchy_and_live_stock_availability(self):
         child = Category.objects.create(
@@ -2541,6 +2668,10 @@ class TransactionalDataManagementApiTests(TestCase):
         )
 
 
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    RESEND_API_KEY="",
+)
 class StaffApiTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -2573,6 +2704,111 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {response.data['token']}"
+        )
+
+    def _configure_farm_ledger_accounts(self):
+        suffix = uuid.uuid4().hex[:8].upper()
+        receivable = FinanceAccount.objects.create(
+            code=f"A{suffix}",
+            name=f"Farm Receivable {suffix}",
+            account_type=FinanceAccount.AccountType.ASSET,
+        )
+        revenue = FinanceAccount.objects.create(
+            code=f"I{suffix}",
+            name=f"Farm Revenue {suffix}",
+            account_type=FinanceAccount.AccountType.INCOME,
+        )
+        expense = FinanceAccount.objects.create(
+            code=f"E{suffix}",
+            name=f"Farm Expense {suffix}",
+            account_type=FinanceAccount.AccountType.EXPENSE,
+        )
+        settings_obj = PurchasingSettings.objects.filter(pk=1).first()
+        if settings_obj is None:
+            settings_obj = PurchasingSettings(
+                inventory_account=receivable,
+                grni_account=receivable,
+                payable_account=receivable,
+                cash_account=receivable,
+                bank_account=receivable,
+                expense_account=expense,
+                tax_asset_account=receivable,
+            )
+        settings_obj.accounts_receivable_account = receivable
+        settings_obj.sales_revenue_account = revenue
+        settings_obj.save()
+        return receivable, revenue
+
+    def test_farm_sale_posts_revenue_at_fulfillment_and_payments_clear_receivable(self):
+        receivable, revenue = self._configure_farm_ledger_accounts()
+        order = Order.objects.create(
+            guest_name="Farm Customer",
+            email="farm.customer@example.com",
+            phone="+256700000001",
+            order_type=Order.OrderType.FARM_SALE,
+            location="Farm",
+            status=Order.Status.READY,
+            total_ugx=12000,
+        )
+        self.login_as_staff()
+
+        early_payment = self.client.post(
+            "/api/v1/staff/payments/",
+            {
+                "order_id": order.pk,
+                "amount_ugx": 4000,
+                "method": Payment.Method.CASH,
+                "transaction_reference": "FARM-EARLY-1",
+            },
+            format="json",
+        )
+        self.assertEqual(early_payment.status_code, 400)
+
+        fulfillment = self.client.patch(
+            f"/api/v1/staff/orders/{order.pk}/",
+            {"status": Order.Status.COMPLETED},
+            format="json",
+        )
+        self.assertEqual(fulfillment.status_code, 200, fulfillment.data)
+        sale_entry = JournalEntry.objects.get(
+            source_type=JournalEntry.SourceType.FARM_SALE,
+            source_id=order.pk,
+        )
+        self.assertEqual(
+            sale_entry.lines.get(account=receivable).debit_ugx,
+            12000,
+        )
+        self.assertEqual(
+            sale_entry.lines.get(account=revenue).credit_ugx,
+            12000,
+        )
+
+        payment_response = self.client.post(
+            "/api/v1/staff/payments/",
+            {
+                "order_id": order.pk,
+                "amount_ugx": 4000,
+                "method": Payment.Method.CASH,
+                "transaction_reference": "FARM-PAYMENT-1",
+            },
+            format="json",
+        )
+        self.assertEqual(payment_response.status_code, 201, payment_response.data)
+        payment_entry = JournalEntry.objects.get(
+            source_type=JournalEntry.SourceType.FARM_SALE_PAYMENT,
+            source_id=payment_response.data["id"],
+        )
+        self.assertEqual(
+            payment_entry.lines.get(account=receivable).credit_ugx,
+            4000,
+        )
+        self.assertEqual(
+            JournalLine.objects.filter(
+                entry__source_type=JournalEntry.SourceType.FARM_SALE,
+                entry__source_id=order.pk,
+                account=revenue,
+            ).count(),
+            1,
         )
 
     def test_staff_page_access_is_role_based_and_superuser_managed(self):

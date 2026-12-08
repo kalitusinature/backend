@@ -1,0 +1,388 @@
+<t t-name="website.our_farm">
+    <t t-call="website.layout">
+        <div id="wrap" class="oe_structure oe_empty">
+            <style>
+                .cj-farm-page{min-height:75vh;background:#f4f7f6;color:#17201f;font-family:Arial,Helvetica,sans-serif}
+                .cj-farm-container{width:min(1180px,calc(100% - 32px));margin:42px auto 80px}
+                .cj-farm-heading{max-width:760px;margin:0 auto 30px;text-align:center}
+                .cj-farm-eyebrow{color:#947251;font-size:12px;font-weight:800;letter-spacing:2px;text-transform:uppercase}
+                .cj-farm-heading h1{margin:8px 0 12px;font-family:Georgia,"Times New Roman",serif;font-size:clamp(34px,5vw,52px);font-weight:500;letter-spacing:-1px}
+                .cj-farm-heading p{margin:0;color:#5d6965;line-height:1.7}
+                .cj-farm-layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:24px;align-items:start}
+                .cj-farm-status{margin:0 0 16px;color:#5d6965;font-size:14px;line-height:1.6}
+                .cj-farm-status[data-state="error"]{color:#a52a21}
+                .cj-farm-retry{margin-left:8px;border:0;background:none;color:#087d79;font-weight:800;text-decoration:underline;cursor:pointer}
+                .cj-farm-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+                .cj-farm-card{display:flex;min-width:0;flex-direction:column;overflow:hidden;border:1px solid #e1e8e5;border-radius:12px;background:#fff;box-shadow:0 12px 30px rgba(21,35,31,.06)}
+                .cj-farm-photo{display:grid;height:190px;place-items:center;overflow:hidden;background:#e8efec;color:#62716a}
+                .cj-farm-photo img{width:100%;height:100%;object-fit:cover}
+                .cj-farm-body{display:flex;flex:1;flex-direction:column;align-items:flex-start;padding:17px}
+                .cj-farm-category{margin:0 0 7px;color:#087d79;font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase}
+                .cj-farm-body h2{margin:0 0 8px;font-size:19px;line-height:1.3}
+                .cj-farm-description{display:-webkit-box;overflow:hidden;margin:0 0 14px;color:#5d6965;font-size:13px;line-height:1.55;-webkit-box-orient:vertical;-webkit-line-clamp:3}
+                .cj-farm-card-footer{display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
+                .cj-farm-price{color:#203b38;font-size:16px;font-weight:900;white-space:nowrap}
+                .cj-farm-add{min-height:40px;padding:0 13px;border:0;border-radius:7px;background:#087d79;color:#fff;font-size:12px;font-weight:800;cursor:pointer}
+                .cj-farm-add:hover:not(:disabled){background:#05635f}
+                .cj-farm-add:disabled{background:#a8b4af;cursor:not-allowed}
+                .cj-farm-unavailable{color:#a52a21;font-size:12px;font-weight:800}
+                .cj-farm-empty{grid-column:1/-1;padding:32px;text-align:center;border:1px dashed #b9c8c1;border-radius:12px;background:#fff;color:#5d6965}
+                .cj-farm-order{position:sticky;top:96px;padding:20px;border:1px solid #e1e8e5;border-radius:12px;background:#fff;box-shadow:0 12px 30px rgba(21,35,31,.07)}
+                .cj-farm-order h2{margin:0 0 4px;font-size:21px}
+                .cj-farm-order-intro{margin:0 0 16px;color:#687b75;font-size:12px;line-height:1.5}
+                .cj-farm-cart{display:grid;gap:10px;margin-bottom:14px}
+                .cj-farm-cart-empty{padding:14px;border:1px dashed #d1dcd6;border-radius:8px;color:#687b75;font-size:13px;text-align:center}
+                .cj-farm-cart-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px 0;border-bottom:1px solid #edf1ee}
+                .cj-farm-cart-item strong{display:block;color:#203b38;font-size:13px}
+                .cj-farm-cart-item small{display:block;margin-top:3px;color:#687b75;font-size:12px}
+                .cj-farm-quantity{display:flex;align-items:center;gap:6px}
+                .cj-farm-quantity button{width:28px;height:28px;border:1px solid #d5e0da;border-radius:6px;background:#fff;color:#087d79;font-size:17px;font-weight:800;cursor:pointer}
+                .cj-farm-quantity button:hover{background:#edf7f4}
+                .cj-farm-quantity span{min-width:18px;text-align:center;font-size:13px;font-weight:800}
+                .cj-farm-remove{grid-column:1/-1;justify-self:start;padding:0;border:0;background:none;color:#a52a21;font-size:11px;font-weight:700;text-decoration:underline;cursor:pointer}
+                .cj-farm-total{display:flex;justify-content:space-between;margin:12px 0 18px;padding-top:12px;border-top:1px solid #e7ece9;font-size:15px;font-weight:900}
+                .cj-farm-form{display:grid;gap:11px}
+                .cj-farm-field{display:grid;gap:5px;color:#53645c;font-size:12px;font-weight:700}
+                .cj-farm-field input,.cj-farm-field textarea,.cj-farm-field select{width:100%;min-height:42px;padding:10px 11px;border:1px solid #d9e2dd;border-radius:7px;background:#fff;color:#203b38;font:inherit}
+                .cj-farm-field textarea{min-height:74px;resize:vertical}
+                .cj-farm-place{min-height:46px;border:0;border-radius:7px;background:#087d79;color:#fff;font-size:13px;font-weight:900;cursor:pointer}
+                .cj-farm-place:disabled{background:#a8b4af;cursor:not-allowed}
+                .cj-farm-error{min-height:18px;margin:0;color:#a52a21;font-size:12px;line-height:1.5}
+                .cj-farm-success{padding:22px;border:1px solid #cfe4d9;border-radius:10px;background:#f2faf5;color:#203b38}
+                .cj-farm-success h2{margin:0 0 8px;color:#176447}
+                .cj-farm-success p{margin:5px 0;color:#4f6259;font-size:14px;line-height:1.55}
+                .cj-farm-back{display:inline-flex;margin-top:10px;color:#087d79;font-size:13px;font-weight:800;text-decoration:underline}
+                @media(max-width:980px){.cj-farm-layout{grid-template-columns:minmax(0,1fr) 310px}.cj-farm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+                @media(max-width:760px){.cj-farm-container{width:calc(100% - 24px);margin:28px auto 56px}.cj-farm-layout{grid-template-columns:1fr}.cj-farm-order{position:static;grid-row:1}.cj-farm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-farm-photo{height:160px}.cj-farm-body{padding:13px}.cj-farm-body h2{font-size:16px}.cj-farm-description{font-size:12px}.cj-farm-card-footer{align-items:flex-start;flex-direction:column}.cj-farm-add{width:100%}}
+                @media(max-width:420px){.cj-farm-grid{grid-template-columns:1fr}.cj-farm-photo{height:210px}.cj-farm-card-footer{align-items:center;flex-direction:row}.cj-farm-add{width:auto}}
+            </style>
+            <main class="cj-farm-page">
+                <t t-call="website.cj_header"/>
+                <div class="cj-farm-container">
+                    <header class="cj-farm-heading">
+                        <span class="cj-farm-eyebrow">From our farm</span>
+                        <h1>Our Farm</h1>
+                        <p>Browse farm products managed by Kalitusi. Availability and prices are checked against the Admin Portal when you place an order. Our team will contact you to confirm fulfillment and payment.</p>
+                    </header>
+                    <div class="cj-farm-layout">
+                        <section aria-label="Farm products">
+                            <p class="cj-farm-status" id="cjFarmStatus" role="status" aria-live="polite">Loading farm products…</p>
+                            <div class="cj-farm-grid" id="cjFarmProducts"></div>
+                        </section>
+                        <aside class="cj-farm-order" aria-label="Farm order">
+                            <div id="cjFarmOrderPanel">
+                                <h2>Your order</h2>
+                                <p class="cj-farm-order-intro">Prices and stock are confirmed by the Admin Portal when you submit.</p>
+                                <div class="cj-farm-cart" id="cjFarmCart"></div>
+                                <div class="cj-farm-total"><span>Estimated total</span><strong id="cjFarmTotal">UGX 0</strong></div>
+                                <form class="cj-farm-form" id="cjFarmForm">
+                                    <label class="cj-farm-field">Full name<input name="guest_name" maxlength="120" autocomplete="name" required="required"/></label>
+                                    <label class="cj-farm-field">Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" required="required"/></label>
+                                    <label class="cj-farm-field">Email<input name="email" type="email" maxlength="254" autocomplete="email" required="required"/></label>
+                                    <label class="cj-farm-field">Preferred payment method
+                                        <select name="payment_method">
+                                            <option value="cash">Cash</option>
+                                            <option value="card_at_counter">Card</option>
+                                        </select>
+                                    </label>
+                                    <label class="cj-farm-field">Collection or delivery details<textarea name="note" maxlength="2000" placeholder="Tell us how you would like to receive your order."></textarea></label>
+                                    <p class="cj-farm-error" id="cjFarmError" role="alert" aria-live="polite"></p>
+                                    <button class="cj-farm-place" id="cjFarmPlace" type="submit" disabled="disabled">Place farm order</button>
+                                </form>
+                            </div>
+                            <div class="cj-farm-success" id="cjFarmSuccess" hidden="hidden" role="status" aria-live="polite">
+                                <h2>Order received</h2>
+                                <p id="cjFarmSuccessMessage"></p>
+                                <p>Our team will contact you using the details provided to confirm your order. Payment is recorded by Kalitusi staff in the Admin Portal.</p>
+                                <a class="cj-farm-back" href="/our-farm">Continue browsing farm products</a>
+                            </div>
+                        </aside>
+                    </div>
+                </div>
+            </main>
+            <script>
+                (function(){
+                    var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                    var cartKey='cjFarmCartV1',pendingKey='cjFarmPendingSubmissionV1';
+                    var products=[],cart={},busy=false,cartProblem='';
+                    var grid=document.getElementById('cjFarmProducts');
+                    var statusNode=document.getElementById('cjFarmStatus');
+                    var cartNode=document.getElementById('cjFarmCart');
+                    var totalNode=document.getElementById('cjFarmTotal');
+                    var errorNode=document.getElementById('cjFarmError');
+                    var placeButton=document.getElementById('cjFarmPlace');
+                    var form=document.getElementById('cjFarmForm');
+
+                    function formatUGX(value){return 'UGX '+Number(value||0).toLocaleString('en-UG');}
+                    function showStatus(message,state){
+                        statusNode.textContent=message;
+                        statusNode.dataset.state=state||'';
+                    }
+                    function showError(message){errorNode.textContent=message||'';}
+                    function uuid(){
+                        if(window.crypto&amp;&amp;window.crypto.randomUUID)return window.crypto.randomUUID();
+                        if(!window.crypto||!window.crypto.getRandomValues)throw new Error('Secure order submission is unavailable in this browser.');
+                        var bytes=new Uint8Array(16);
+                        window.crypto.getRandomValues(bytes);
+                        bytes[6]=(bytes[6]&amp;15)|64;
+                        bytes[8]=(bytes[8]&amp;63)|128;
+                        var value=Array.prototype.map.call(bytes,function(byte){return byte.toString(16).padStart(2,'0');}).join('');
+                        return value.slice(0,8)+'-'+value.slice(8,12)+'-'+value.slice(12,16)+'-'+value.slice(16,20)+'-'+value.slice(20);
+                    }
+                    function saveCart(){
+                        try{localStorage.setItem(cartKey,JSON.stringify(cart));}
+                        catch(error){cartProblem='Your cart could not be saved in this browser. Enable site storage and try again.';}
+                    }
+                    function loadCart(){
+                        try{
+                            var value=JSON.parse(localStorage.getItem(cartKey)||'{}');
+                            if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid saved cart.');
+                            Object.keys(value).forEach(function(slug){
+                                var quantity=Number(value[slug]);
+                                if(Number.isInteger(quantity)&amp;&amp;quantity>0&amp;&amp;quantity&lt;=99)cart[slug]=quantity;
+                            });
+                        }catch(error){cartProblem='Your saved cart could not be read. Clear this site’s saved cart and try again.';}
+                    }
+                    function setCartError(message){
+                        cartProblem=message||'';
+                        renderCart();
+                    }
+                    function addText(parent,tag,className,text){
+                        var node=document.createElement(tag);
+                        if(className)node.className=className;
+                        node.textContent=text;
+                        parent.appendChild(node);
+                        return node;
+                    }
+                    function renderProducts(){
+                        grid.replaceChildren();
+                        if(!products.length){
+                            var empty=document.createElement('div');
+                            empty.className='cj-farm-empty';
+                            empty.textContent='No farm products are currently published.';
+                            grid.appendChild(empty);
+                            return;
+                        }
+                        products.forEach(function(product){
+                            var card=document.createElement('article');
+                            card.className='cj-farm-card';
+                            var photo=document.createElement('div');
+                            photo.className='cj-farm-photo';
+                            if(product.image){
+                                var image=document.createElement('img');
+                                image.src=product.image;
+                                image.alt=product.name;
+                                image.loading='lazy';
+                                photo.appendChild(image);
+                            }else{
+                                photo.textContent='Kalitusi Farm';
+                            }
+                            card.appendChild(photo);
+                            var body=document.createElement('div');
+                            body.className='cj-farm-body';
+                            addText(body,'p','cj-farm-category',product.category_name||'Farm');
+                            addText(body,'h2','',product.name);
+                            addText(body,'p','cj-farm-description',product.description||'Fresh from Kalitusi Farm.');
+                            var footer=document.createElement('div');
+                            footer.className='cj-farm-card-footer';
+                            addText(footer,'span','cj-farm-price',formatUGX(product.price));
+                            if(product.is_available){
+                                var button=document.createElement('button');
+                                button.type='button';
+                                button.className='cj-farm-add';
+                                button.dataset.slug=product.slug;
+                                button.textContent='Add to order';
+                                footer.appendChild(button);
+                            }else{
+                                addText(footer,'span','cj-farm-unavailable','Currently unavailable');
+                            }
+                            body.appendChild(footer);
+                            card.appendChild(body);
+                            grid.appendChild(card);
+                        });
+                    }
+                    function renderCart(){
+                        cartNode.replaceChildren();
+                        var total=0,hasUnavailable=false,hasItems=false;
+                        Object.keys(cart).forEach(function(slug){
+                            var quantity=cart[slug];
+                            var product=products.find(function(row){return row.slug===slug;});
+                            hasItems=true;
+                            var row=document.createElement('div');
+                            row.className='cj-farm-cart-item';
+                            if(!product){
+                                addText(row,'strong','', 'Product no longer published');
+                                addText(row,'small','', 'Remove this item to continue.');
+                                hasUnavailable=true;
+                            }else{
+                                addText(row,'strong','',product.name);
+                                addText(row,'small','',formatUGX(product.price)+' each');
+                                if(!product.is_available)hasUnavailable=true;
+                                else total+=Number(product.price)*quantity;
+                            }
+                            var controls=document.createElement('div');
+                            controls.className='cj-farm-quantity';
+                            var minus=document.createElement('button');
+                            minus.type='button';minus.dataset.action='decrease';minus.dataset.slug=slug;minus.setAttribute('aria-label','Decrease quantity');
+                            minus.textContent='−';
+                            var count=addText(controls,'span','',String(quantity));
+                            var plus=document.createElement('button');
+                            plus.type='button';plus.dataset.action='increase';plus.dataset.slug=slug;plus.setAttribute('aria-label','Increase quantity');
+                            plus.textContent='+';
+                            controls.insertBefore(minus,count);
+                            controls.appendChild(plus);
+                            row.appendChild(controls);
+                            var remove=document.createElement('button');
+                            remove.type='button';remove.className='cj-farm-remove';remove.dataset.action='remove';remove.dataset.slug=slug;remove.textContent='Remove';
+                            row.appendChild(remove);
+                            cartNode.appendChild(row);
+                        });
+                        if(!hasItems){
+                            var empty=document.createElement('div');
+                            empty.className='cj-farm-cart-empty';
+                            empty.textContent='Your order is empty. Add farm products to begin.';
+                            cartNode.appendChild(empty);
+                        }
+                        totalNode.textContent=formatUGX(total);
+                        if(cartProblem)showError(cartProblem);
+                        placeButton.disabled=busy||!hasItems||hasUnavailable||Boolean(cartProblem);
+                    }
+                    function updateQuantity(slug,action){
+                        if(action==='remove')delete cart[slug];
+                        else if(action==='increase')cart[slug]=Math.min(99,(cart[slug]||0)+1);
+                        else if(action==='decrease'){
+                            cart[slug]=(cart[slug]||0)-1;
+                            if(cart[slug]&lt;=0)delete cart[slug];
+                        }
+                        saveCart();
+                        renderCart();
+                    }
+                    function responseMessage(data){
+                        if(data&amp;&amp;typeof data.detail==='string')return data.detail;
+                        if(data&amp;&amp;typeof data==='object'){
+                            var message='';
+                            Object.keys(data).some(function(key){
+                                var value=data[key];
+                                if(typeof value==='string'){message=value;return true;}
+                                if(Array.isArray(value)&amp;&amp;value.length){message=String(value[0]);return true;}
+                                if(value&amp;&amp;typeof value==='object'){message=responseMessage(value);return true;}
+                                return false;
+                            });
+                            if(message)return message;
+                        }
+                        return 'The order could not be submitted. Please retry.';
+                    }
+                    function pendingSubmission(order){
+                        try{
+                            var fingerprint=JSON.stringify(order);
+                            var pending=JSON.parse(localStorage.getItem(pendingKey)||'null');
+                            if(!pending||pending.fingerprint!==fingerprint){
+                                pending={fingerprint:fingerprint,id:uuid(),order:order};
+                                localStorage.setItem(pendingKey,JSON.stringify(pending));
+                            }
+                            return pending.id;
+                        }catch(error){
+                            throw new Error(error.message||'Your order could not be prepared for safe submission.');
+                        }
+                    }
+                    function restorePendingOrder(){
+                        try{
+                            var pending=JSON.parse(localStorage.getItem(pendingKey)||'null');
+                            if(!pending||!pending.order)return;
+                            ['guest_name','phone','email','note'].forEach(function(name){
+                                var field=form.elements.namedItem(name);
+                                if(field)field.value=pending.order[name]||'';
+                            });
+                            var paymentMethod=form.elements.namedItem('payment_method');
+                            if(paymentMethod&amp;&amp;pending.order.payment_method)paymentMethod.value=pending.order.payment_method;
+                        }catch(error){
+                            try{localStorage.removeItem(pendingKey);}
+                            catch(storageError){
+                                cartProblem='Your saved checkout could not be read. Enable site storage and try again.';
+                            }
+                        }
+                    }
+
+                    grid.addEventListener('click',function(event){
+                        var button=event.target.closest('button[data-slug]');
+                        if(!button)return;
+                        var product=products.find(function(row){return row.slug===button.dataset.slug;});
+                        if(!product||!product.is_available)return;
+                        cart[product.slug]=Math.min(99,(cart[product.slug]||0)+1);
+                        saveCart();
+                        renderCart();
+                    });
+                    cartNode.addEventListener('click',function(event){
+                        var button=event.target.closest('button[data-action]');
+                        if(button)updateQuantity(button.dataset.slug,button.dataset.action);
+                    });
+                    form.addEventListener('submit',async function(event){
+                        event.preventDefault();
+                        if(busy||placeButton.disabled)return;
+                        busy=true;showError('');
+                        var formData=new FormData(form);
+                        var items=Object.keys(cart).map(function(slug){return {product:slug,quantity:cart[slug]};});
+                        var order={
+                            guest_name:String(formData.get('guest_name')||'').trim(),
+                            phone:String(formData.get('phone')||'').trim(),
+                            email:String(formData.get('email')||'').trim(),
+                            order_type:'farm_sale',
+                            location:'Farm',
+                            payment_method:String(formData.get('payment_method')||'cash'),
+                            note:String(formData.get('note')||'').trim(),
+                            items:items
+                        };
+                        try{
+                            order.submission_id=pendingSubmission(order);
+                            renderCart();
+                            var response=await fetch(apiBase+'/orders/',{
+                                method:'POST',
+                                headers:{Accept:'application/json','Content-Type':'application/json'},
+                                body:JSON.stringify(order)
+                            });
+                            var data=await response.json().catch(function(){return {};});
+                            if(!response.ok)throw new Error(responseMessage(data));
+                            if(!data.number)throw new Error('The server response did not include an order reference. Contact Kalitusi before submitting again.');
+                            localStorage.removeItem(pendingKey);
+                            cart={};saveCart();
+                            document.getElementById('cjFarmOrderPanel').hidden=true;
+                            document.getElementById('cjFarmSuccessMessage').textContent='Your reference is '+data.number+'. The Admin Portal has received your order.';
+                            document.getElementById('cjFarmSuccess').hidden=false;
+                            renderCart();
+                        }catch(error){
+                            showError(error instanceof Error?error.message:'The order could not be submitted. Please retry.');
+                        }finally{
+                            busy=false;
+                            renderCart();
+                        }
+                    });
+
+                    loadCart();
+                    restorePendingOrder();
+                    renderCart();
+                    fetch(apiBase+'/farm/products/',{headers:{Accept:'application/json'}})
+                        .then(function(response){
+                            return response.json().catch(function(){return {};}).then(function(data){
+                                if(!response.ok)throw new Error(responseMessage(data));
+                                if(!Array.isArray(data.products))throw new Error('The Farm service returned invalid product data.');
+                                return data;
+                            });
+                        })
+                        .then(function(data){
+                            products=data.products;
+                            renderProducts();
+                            renderCart();
+                            showStatus(products.length?'Live farm availability loaded from Kalitusi Admin.':'No farm products are currently published.');
+                        })
+                        .catch(function(error){
+                            showStatus(error instanceof Error?error.message:'Farm products could not be loaded.', 'error');
+                            var retry=document.createElement('button');
+                            retry.type='button';retry.className='cj-farm-retry';retry.textContent='Retry';
+                            retry.addEventListener('click',function(){window.location.reload();});
+                            statusNode.appendChild(retry);
+                        });
+                })();
+            </script>
+        </div>
+    </t>
+</t>

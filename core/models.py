@@ -326,6 +326,7 @@ class Order(models.Model):
     class OrderType(models.TextChoices):
         DINE_IN = "dine_in", "Dine-in"
         LODGE = "lodge", "Lodge / cottage"
+        FARM_SALE = "farm_sale", "Farm Sale"
         EXTERNAL_BUSINESS = "external_business", "External business"
 
     class PaymentMethod(models.TextChoices):
@@ -339,6 +340,7 @@ class Order(models.Model):
         PAID = "paid", "Paid in full"
 
     number = models.CharField(max_length=20, unique=True, editable=False)
+    public_request_id = models.UUIDField(null=True, blank=True, unique=True)
     status = models.CharField(
         max_length=24, choices=Status.choices, default=Status.NEW, db_index=True
     )

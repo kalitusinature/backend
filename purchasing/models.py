@@ -2817,6 +2817,8 @@ class JournalEntry(models.Model):
         PAYROLL = "payroll", "Payroll"
         LIVESTOCK_PURCHASE = "livestock_purchase", "Livestock purchase"
         FARM_PRODUCTION = "farm_production", "Farm production"
+        FARM_SALE = "farm_sale", "Farm sale"
+        FARM_SALE_PAYMENT = "farm_sale_payment", "Farm sale payment"
 
     reference = models.CharField(max_length=32, unique=True, editable=False)
     source_type = models.CharField(max_length=24, choices=SourceType.choices)

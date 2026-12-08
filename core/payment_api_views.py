@@ -179,6 +179,17 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                             {"order_id": "A cancelled order cannot receive a payment."}
                         )
                     if (
+                        order.order_type == Order.OrderType.FARM_SALE
+                        and order.status != Order.Status.COMPLETED
+                    ):
+                        raise ValidationError(
+                            {
+                                "order_id": (
+                                    "Fulfill the farm sale before recording payment."
+                                )
+                            }
+                        )
+                    if (
                         order.order_type == Order.OrderType.EXTERNAL_BUSINESS
                         and not SalesDocument.objects.filter(
                             external_order=order
@@ -257,6 +268,10 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                         else Order.PaymentStatus.PARTIAL
                     )
                     order.save(update_fields=["payment_status", "updated_at"])
+                    if order.order_type == Order.OrderType.FARM_SALE:
+                        from .order_accounting import post_farm_sale_payment
+
+                        post_farm_sale_payment(payment, request.user)
                     if order.order_type == Order.OrderType.EXTERNAL_BUSINESS:
                         from purchasing.services import (
                             create_journal_entry,

@@ -117,11 +117,43 @@ Only visible categories, available products, and active lodges are returned by t
 }
 ```
 
-`order_type` is `dine_in` or `lodge`; `location` is the table number or lodge/cottage identifier. `payment_method` is `cash` or `card_at_counter`. `email` is optional; when omitted, the order is still saved for staff but cannot be tracked by the customer. The server looks up current prices and calculates totals; clients cannot set prices. The order remains unpaid until staff records payment at the resort.
+`order_type` is `dine_in` or `lodge`; `location` is the table number or lodge/cottage identifier. `payment_method` is `cash` or `card_at_counter`. `email` is optional for these order types; when omitted, the order is still saved for staff but cannot be tracked by the customer. The server looks up current prices and calculates totals; clients cannot set prices. The order remains unpaid until staff records payment at the resort.
 
 Successful response (`201`) contains the order number, status, server-calculated UGX total, and creation time.
 
 The Odoo menu and product pages can load the category tree and current product availability from the Odoo snapshot endpoint. Checkout posts orders to Render; the server validates product slugs and calculates prices from its catalog. New orders are stored in Render's database and appear in the GitHub Pages admin portal's Orders view, which refreshes every 30 seconds.
+
+### Farm storefront
+
+The public Our Farm Odoo page reads `GET /api/v1/farm/products/`. Farm products
+remain in the Admin Portal's `Farm Products` category; do not create or maintain
+a second catalog in Odoo. The feed includes product names, descriptions, images,
+current prices, and availability. Only products with **Show on public website**
+enabled are published. Out-of-stock products remain visible as unavailable, and
+the order API checks current availability again before accepting an order.
+
+Publish [our-farm.html](./our-farm.html) as the Odoo Website page at `/our-farm`.
+The HTML template is not deployed to Odoo by a Git push: create/update the page
+in the Odoo Website editor and copy in the template. Link the existing Farm
+category card to `/our-farm`.
+
+Farm checkout submits `order_type: "farm_sale"` and a unique `submission_id`.
+The server validates that every item belongs to the Farm Products category,
+recalculates prices, requires customer email for order updates, and returns the
+same order reference if the same submission is retried. Orders appear in the
+Admin Portal's regular Orders workflow as **Farm Sale**; customer email updates,
+payment receipts, and outstanding balances use the existing order/payment
+records. Staff must mark a Farm Sale completed to fulfill it. At that point,
+the backend posts one revenue/receivable journal entry; each later payment
+clears receivables without recording revenue a second time. Configure the
+accounts-receivable and sales-revenue accounts in Purchasing settings before
+fulfilling Farm Sales. For automatic stock availability and cost-of-goods-sold
+accounting, enable stock tracking and link each farm product to its Purchasing
+inventory item; the existing inventory deduction and journal entries then apply
+at the product's configured deduction stage. Untracked products rely on the
+product availability toggle and do not produce inventory cost entries. The
+Finance reports then include farm revenue and any tracked inventory costs
+through the existing journal ledger.
 
 Customers who provide an email receive an order thank-you email and status updates. The operations inbox receives an alert for new orders and status changes. Order tracking expires two days after placement; verified payment receipts remain available through the customer receipt lookup.
 

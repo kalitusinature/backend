@@ -14,17 +14,49 @@ from .models import (
     Payment,
     Product,
 )
-from .category_utils import visible_category_ids
+from .category_utils import farm_category_ids, visible_category_ids
+from .catalog_availability import product_availability
 from .review_tokens import order_review_links, reservation_review_url
 from .reservation_rules import validate_lodge_stay
 
 
 def is_guest_menu_product(product):
+    farm_ids = farm_category_ids()
+    if (
+        product.category_id in farm_ids
+        or product.categories.filter(pk__in=farm_ids).exists()
+    ):
+        return False
+    category_ids = visible_category_ids().difference(farm_ids)
     return (
         product.is_available
         and product.is_menu_visible
-        and product.categories.filter(pk__in=visible_category_ids()).exists()
+        and (
+            product.category_id in category_ids
+            or product.categories.filter(pk__in=category_ids).exists()
+        )
     )
+
+
+def is_guest_farm_product(product):
+    if not product.is_available or not product.is_menu_visible:
+        return False
+    category_ids = farm_category_ids()
+    if not category_ids or not product.allow_sales:
+        return False
+    if (
+        product.category_id not in category_ids
+        and not product.categories.filter(pk__in=category_ids).exists()
+    ):
+        return False
+
+    from purchasing.models import InventoryLocation
+
+    main_location_id = InventoryLocation.objects.filter(
+        code="MAIN",
+        is_active=True,
+    ).values_list("id", flat=True).first()
+    return product_availability(product, main_location_id)[0]
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -199,12 +231,6 @@ class OrderLineInputSerializer(serializers.Serializer):
     )
     quantity = serializers.IntegerField(min_value=1, max_value=99)
 
-    def validate_product(self, product):
-        if not is_guest_menu_product(product):
-            raise serializers.ValidationError("This product is no longer available.")
-        return product
-
-
 class OrderCreateSerializer(serializers.Serializer):
     guest_name = serializers.CharField(max_length=120)
     phone = serializers.CharField(max_length=40)
@@ -217,6 +243,11 @@ class OrderCreateSerializer(serializers.Serializer):
     note = serializers.CharField(required=False, allow_blank=True, max_length=2000)
     items = OrderLineInputSerializer(many=True, allow_empty=False, required=False)
     cart_token = serializers.CharField(max_length=64, required=False, write_only=True)
+    submission_id = serializers.UUIDField(
+        source="public_request_id",
+        required=False,
+        write_only=True,
+    )
 
     def validate(self, attrs):
         cart_token = attrs.get("cart_token")
@@ -242,19 +273,35 @@ class OrderCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"cart_token": "Your cart is empty."}
                 )
-            if any(
-                not is_guest_menu_product(item.product)
-                for item in cart_items
-            ):
-                raise serializers.ValidationError(
-                    {"cart_token": "A cart item is no longer available."}
-                )
             attrs["items"] = [
                 {"product": item.product, "quantity": item.quantity}
                 for item in cart_items
             ]
             attrs["_guest_cart"] = cart
             attrs.pop("cart_token")
+        is_farm_order = attrs["order_type"] == Order.OrderType.FARM_SALE
+        if is_farm_order and not attrs.get("email", "").strip():
+            raise serializers.ValidationError(
+                {"email": "An email address is required for farm order updates."}
+            )
+        if is_farm_order and not attrs.get("public_request_id"):
+            raise serializers.ValidationError(
+                {"submission_id": "A submission ID is required for farm orders."}
+            )
+        if not is_farm_order and attrs.get("public_request_id"):
+            raise serializers.ValidationError(
+                {"submission_id": "Submission IDs are only used for farm orders."}
+            )
+        product_is_orderable = (
+            is_guest_farm_product if is_farm_order else is_guest_menu_product
+        )
+        if any(
+            not product_is_orderable(item["product"])
+            for item in attrs["items"]
+        ):
+            raise serializers.ValidationError(
+                {"items": "A product is no longer available for this order."}
+            )
         if attrs["order_type"] == Order.OrderType.DINE_IN and not attrs["location"].strip():
             raise serializers.ValidationError(
                 {"location": "Enter the restaurant table number."}

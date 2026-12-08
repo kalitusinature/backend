@@ -994,6 +994,14 @@ class StaffOrderUpdate(StaffApiMixin, generics.UpdateAPIView):
         if updated.status != previous_status:
             self._deduct_inventory_once(updated)
         if (
+            updated.order_type == Order.OrderType.FARM_SALE
+            and previous_status != Order.Status.COMPLETED
+            and updated.status == Order.Status.COMPLETED
+        ):
+            from .order_accounting import post_farm_sale_on_fulfillment
+
+            post_farm_sale_on_fulfillment(updated, self.request.user)
+        if (
             updated.status != previous_status
             or updated.payment_status != previous_payment_status
         ):

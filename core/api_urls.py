@@ -38,6 +38,7 @@ from .notification_api_views import (
 )
 from .api_views import (
     CategoryList,
+    FarmProductFeed,
     GuestCartCreate,
     GuestCartItemCreate,
     GuestCartItemDetail,
@@ -284,6 +285,7 @@ urlpatterns = [
     ),
     path("categories/", CategoryList.as_view(), name="api_categories"),
     path("products/", ProductList.as_view(), name="api_products"),
+    path("farm/products/", FarmProductFeed.as_view(), name="api_farm_products"),
     path("odoo/menu/", OdooMenuFeed.as_view(), name="api_odoo_menu"),
     path(
         "products/<slug:slug>/reviews/",

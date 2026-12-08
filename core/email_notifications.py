@@ -733,6 +733,8 @@ def _order_email_html(order: Order) -> str:
     location_label = (
         "Table"
         if order.order_type == Order.OrderType.DINE_IN
+        else "Farm"
+        if order.order_type == Order.OrderType.FARM_SALE
         else "Lodge"
     )
     details = _details_table_html(
@@ -758,6 +760,8 @@ def _order_summary_text(order: Order) -> str:
     location_label = (
         "Table"
         if order.order_type == Order.OrderType.DINE_IN
+        else "Farm"
+        if order.order_type == Order.OrderType.FARM_SALE
         else "Lodge"
     )
     lines = [

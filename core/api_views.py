@@ -6,13 +6,13 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.hashers import check_password, make_password
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Avg, Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
 from redis.exceptions import RedisError
-from rest_framework import generics, status
+from rest_framework import generics, serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -31,10 +31,13 @@ from .models import (
     Product,
 )
 from .category_utils import (
+    farm_category_ids,
     visible_categories_queryset,
     visible_category_from_path,
     visible_category_ids,
+    visible_category_ids,
 )
+from .catalog_availability import product_availability
 from .reservation_rules import (
     BOOKED_RESERVATION_STATUSES,
     validate_lodge_stay,
@@ -220,14 +223,17 @@ class CategoryList(generics.ListAPIView):
     queryset = Category.objects.none()
 
     def get_queryset(self):
-        return visible_categories_queryset()
+        return visible_categories_queryset().exclude(
+            pk__in=farm_category_ids()
+        )
 
 
 class ProductList(generics.ListAPIView):
     serializer_class = ProductSerializer
 
     def get_queryset(self):
-        allowed_category_ids = visible_category_ids()
+        farm_ids = farm_category_ids()
+        allowed_category_ids = visible_category_ids().difference(farm_ids)
         visible_categories = Category.objects.filter(
             pk__in=allowed_category_ids
         ).select_related("parent")
@@ -236,6 +242,9 @@ class ProductList(generics.ListAPIView):
                 is_available=True,
                 is_menu_visible=True,
                 categories__in=allowed_category_ids,
+            )
+            .exclude(
+                Q(category_id__in=farm_ids) | Q(categories__in=farm_ids)
             )
             .select_related("category")
             .prefetch_related(
@@ -284,7 +293,10 @@ class OdooMenuFeed(APIView):
             RecipeIngredient,
         )
 
-        visible_categories = visible_categories_queryset()
+        farm_ids = farm_category_ids()
+        visible_categories = visible_categories_queryset().exclude(
+            pk__in=farm_ids
+        )
         category_records = list(visible_categories)
         categories_by_id = {
             category.pk: category for category in category_records
@@ -359,6 +371,9 @@ class OdooMenuFeed(APIView):
                 is_menu_visible=True,
                 categories__in=visible_categories,
             )
+            .exclude(
+                Q(category_id__in=farm_ids) | Q(categories__in=farm_ids)
+            )
             .only(
                 "id",
                 "name",
@@ -407,7 +422,7 @@ class OdooMenuFeed(APIView):
                 if assigned_categories
                 else None,
             )
-            is_available, stock_status = self._availability(
+            is_available, stock_status = product_availability(
                 product, main_location_id
             )
             product_rows.append(
@@ -447,67 +462,74 @@ class OdooMenuFeed(APIView):
             }
         )
 
-    def _availability(self, product, main_location_id):
-        if not product.is_available:
-            return False, "disabled"
-        if not product.allow_sales:
-            return False, "not_for_sale"
-        if product.recipe_enabled:
-            from purchasing.services import recipe_quantity_in_item_units
+class FarmProductFeed(APIView):
+    permission_classes = (AllowAny,)
+    throttle_classes = (OdooMenuRateThrottle,)
 
-            recipe = getattr(product, "inventory_recipe", None)
-            if recipe is None:
-                return False, "recipe_missing"
-            if not recipe.auto_unavailable_when_insufficient:
-                return True, "recipe_managed"
+    def get(self, request, *args, **kwargs):
+        from purchasing.models import InventoryLocation
 
-            ingredients = list(recipe.ingredients.all())
-            if not ingredients:
-                return False, "recipe_unconfigured"
-            for ingredient in ingredients:
-                required = (
-                    recipe_quantity_in_item_units(
-                        ingredient.quantity,
-                        ingredient.unit_of_measure,
-                        ingredient.item.unit_of_measure,
-                    )
-                    / recipe.serving_size
-                    * (Decimal("1") + recipe.wastage_percent / Decimal("100"))
-                    * (
-                        Decimal("1")
-                        + ingredient.wastage_percent / Decimal("100")
-                    )
-                )
-                if self._item_quantity(ingredient.item, main_location_id) < required:
-                    return False, "out_of_stock"
-            return True, "in_stock"
-        if not product.track_stock:
-            return True, "untracked"
-
-        stock_items = list(product.purchasing_items.all())
-        if not stock_items:
-            return False, "stock_unlinked"
-
-        has_stock = any(
-            self._item_quantity(item, main_location_id) > 0 for item in stock_items
-        )
-
-        return has_stock, "in_stock" if has_stock else "out_of_stock"
-
-    @staticmethod
-    def _item_quantity(item, main_location_id):
-        if main_location_id:
-            balance = next(
-                (
-                    row
-                    for row in item.inventory_balances.all()
-                    if row.location_id == main_location_id
-                ),
-                None,
+        category_ids = farm_category_ids()
+        if not category_ids:
+            return Response(
+                {"detail": "The Farm Products category is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-            if balance:
-                return balance.quantity_on_hand
-        return item.quantity_on_hand
+        categories = {
+            category.pk: category
+            for category in Category.objects.filter(pk__in=category_ids)
+        }
+        main_location_id = InventoryLocation.objects.filter(
+            code="MAIN",
+            is_active=True,
+        ).values_list("id", flat=True).first()
+        products = (
+            Product.objects.filter(is_menu_visible=True)
+            .filter(
+                Q(category_id__in=category_ids)
+                | Q(categories__in=category_ids)
+            )
+            .select_related("category")
+            .prefetch_related(
+                "categories",
+                "purchasing_items__inventory_balances",
+                "inventory_recipe__ingredients__item__inventory_balances",
+            )
+            .distinct()
+            .order_by("sort_order", "name", "id")
+        )
+        rows = []
+        for product in products:
+            assigned_categories = [
+                category
+                for category in product.categories.all()
+                if category.pk in categories
+            ]
+            primary_category = (
+                categories.get(product.category_id)
+                or (assigned_categories[0] if assigned_categories else None)
+            )
+            is_available, stock_status = product_availability(
+                product,
+                main_location_id,
+            )
+            rows.append(
+                {
+                    "id": product.pk,
+                    "name": product.name,
+                    "slug": product.slug,
+                    "category_name": (
+                        primary_category.name if primary_category else "Farm"
+                    ),
+                    "description": product.description,
+                    "price": product.price_ugx,
+                    "image": product.image_url,
+                    "is_available": is_available,
+                    "stock_status": stock_status,
+                    "updated_at": product.updated_at,
+                }
+            )
+        return Response({"generated_at": timezone.now(), "products": rows})
 
 
 class LodgeList(generics.ListAPIView):
@@ -689,12 +711,49 @@ class OrderCreate(APIView):
 
     @transaction.atomic
     def post(self, request):
+        raw_submission_id = (
+            request.data.get("submission_id")
+            if isinstance(request.data, dict)
+            else None
+        )
+        if raw_submission_id:
+            submission_id = serializers.UUIDField().run_validation(raw_submission_id)
+            existing_order = Order.objects.filter(
+                public_request_id=submission_id
+            ).first()
+            if existing_order:
+                if (
+                    existing_order.order_type != Order.OrderType.FARM_SALE
+                    or request.data.get("order_type") != Order.OrderType.FARM_SALE
+                ):
+                    raise ValidationError(
+                        {"submission_id": "This submission ID is already in use."}
+                    )
+                return Response(
+                    OrderReceiptSerializer(existing_order).data,
+                    status=status.HTTP_200_OK,
+                )
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         guest_cart = data.pop("_guest_cart", None)
         items = data.pop("items")
-        order = Order.objects.create(**data)
+        try:
+            with transaction.atomic():
+                order = Order.objects.create(**data)
+        except IntegrityError:
+            submission_id = data.get("public_request_id")
+            existing_order = (
+                Order.objects.filter(public_request_id=submission_id).first()
+                if submission_id
+                else None
+            )
+            if existing_order is None:
+                raise
+            return Response(
+                OrderReceiptSerializer(existing_order).data,
+                status=status.HTTP_200_OK,
+            )
         total = 0
         for line in items:
             product = line["product"]

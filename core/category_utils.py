@@ -61,6 +61,18 @@ def category_descendant_ids(category_id, include_self=True):
     return descendants
 
 
+def farm_category_ids():
+    farm_category = Category.objects.filter(slug="farm-products").first()
+    if farm_category is None:
+        farm_category = Category.objects.filter(
+            name__iexact="Farm Products",
+            parent__isnull=True,
+        ).first()
+    if farm_category is None:
+        return set()
+    return category_descendant_ids(farm_category.pk)
+
+
 def visible_category_ids():
     rows = list(Category.objects.values_list("id", "parent_id", "is_visible"))
     categories = {
