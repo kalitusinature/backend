@@ -233,6 +233,9 @@ class OrderLineInputSerializer(serializers.Serializer):
 
 class OrderCreateSerializer(serializers.Serializer):
     guest_name = serializers.CharField(max_length=120)
+    business_name = serializers.CharField(
+        max_length=160, required=False, allow_blank=True
+    )
     phone = serializers.CharField(max_length=40)
     email = serializers.EmailField(required=False, allow_blank=True)
     order_type = serializers.ChoiceField(choices=Order.OrderType.choices)

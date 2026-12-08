@@ -376,6 +376,7 @@ class PublicOrderingApiTests(TestCase):
         farm_product.categories.add(farm_category)
         payload = {
             "guest_name": "Farm Customer",
+            "business_name": "Green Valley Produce Ltd",
             "phone": "+256700000000",
             "email": "farm.customer@example.com",
             "order_type": "farm_sale",
@@ -401,6 +402,7 @@ class PublicOrderingApiTests(TestCase):
         self.assertEqual(first_response.data["number"], retry_response.data["number"])
         order = Order.objects.get(number=first_response.data["number"])
         self.assertEqual(order.order_type, Order.OrderType.FARM_SALE)
+        self.assertEqual(order.business_name, "Green Valley Produce Ltd")
         self.assertEqual(order.total_ugx, 5400)
         self.assertEqual(Order.objects.filter(order_type=Order.OrderType.FARM_SALE).count(), 1)
 
