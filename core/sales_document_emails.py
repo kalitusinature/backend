@@ -466,7 +466,7 @@ def cottage_invoice_email_attempt_is_active(document: SalesDocument) -> bool:
 def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool:
     with transaction.atomic():
         document = (
-            SalesDocument.objects.select_for_update()
+            SalesDocument.objects.select_for_update(of=("self",))
             .select_related("reservation", "reservation__lodge", "lodge")
             .get(pk=document_id)
         )
