@@ -2103,15 +2103,16 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
         reservation = LodgeReservation.objects.get(
             reference=response.data["reference"]
         )
-        reservation.total_due_ugx = 240000
-        reservation.save(update_fields=["total_due_ugx"])
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {self.staff_token.key}"
         )
         with self.captureOnCommitCallbacks(execute=True):
             confirmed = self.client.patch(
                 f"/api/v1/staff/reservations/{reservation.pk}/",
-                {"status": LodgeReservation.Status.CONFIRMED},
+                {
+                    "status": LodgeReservation.Status.CONFIRMED,
+                    "nightly_rate_ugx": 120000,
+                },
                 format="json",
             )
         self.assertEqual(confirmed.status_code, 200)
@@ -2121,6 +2122,7 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
         self.assertIn("Reservation Guest", confirmation_email.body)
         self.assertIn("Total Invoice Amount: UGX 240,000", confirmation_email.body)
         self.assertIn("Account Number | 6010343540", confirmation_email.body)
+        self.assertNotIn("max-width:600px", confirmation_email.alternatives[0].content)
         self.assertEqual(len(confirmation_email.attachments), 1)
         invoice_filename, invoice_pdf, content_type = confirmation_email.attachments[0]
         self.assertTrue(invoice_filename.startswith("Kalitusi-Invoice-COT-"))
@@ -2131,6 +2133,10 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
             SalesDocument.objects.get(reservation=reservation).total_ugx,
             240000,
         )
+        invoice_line = SalesDocument.objects.get(reservation=reservation).items.get()
+        self.assertEqual(invoice_line.quantity, 2)
+        self.assertEqual(invoice_line.unit_cost_ugx, 120000)
+        self.assertEqual(invoice_line.line_total_ugx, 240000)
         self.assertEqual(mail.outbox[1].to, ["admin@example.com"])
 
     def test_reservation_status_emails_have_distinct_customer_copy(self):
@@ -4249,6 +4255,15 @@ class StaffApiTests(TestCase):
         check_in = date.today() + timedelta(days=12)
         check_out = date.today() + timedelta(days=15)
 
+        missing_rate = self.client.patch(
+            f"/api/v1/staff/reservations/{reservation.id}/",
+            {"status": LodgeReservation.Status.CONFIRMED},
+            format="json",
+        )
+        self.assertEqual(missing_rate.status_code, 400)
+        reservation.refresh_from_db()
+        self.assertEqual(reservation.status, LodgeReservation.Status.PENDING)
+
         response = self.client.patch(
             f"/api/v1/staff/reservations/{reservation.id}/",
             {
@@ -4262,6 +4277,7 @@ class StaffApiTests(TestCase):
                 "children": 2,
                 "note": "Ground-floor room requested",
                 "status": LodgeReservation.Status.CONFIRMED,
+                "nightly_rate_ugx": 50000,
             },
             format="json",
         )
@@ -4278,6 +4294,8 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.data["children"], 2)
         self.assertEqual(response.data["note"], "Ground-floor room requested")
         self.assertEqual(response.data["status"], LodgeReservation.Status.CONFIRMED)
+        self.assertEqual(response.data["nightly_rate_ugx"], 50000)
+        self.assertEqual(response.data["total_due_ugx"], 150000)
 
     def test_confirmation_books_dates_and_cancellation_releases_them(self):
         self.login_as_staff()
@@ -4315,10 +4333,14 @@ class StaffApiTests(TestCase):
         reservation_url = f"/api/v1/staff/reservations/{reservation.pk}/"
         confirmed = self.client.patch(
             reservation_url,
-            {"status": LodgeReservation.Status.CONFIRMED},
+            {
+                "status": LodgeReservation.Status.CONFIRMED,
+                "nightly_rate_ugx": 75000,
+            },
             format="json",
         )
         self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.data["total_due_ugx"], 150000)
 
         confirmed_availability = self.client.get(
             availability_url, availability_params

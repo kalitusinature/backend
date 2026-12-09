@@ -564,6 +564,7 @@ class LodgeReservation(models.Model):
         default=0, validators=[MinValueValidator(0), MaxValueValidator(50)]
     )
     total_due_ugx = models.PositiveIntegerField(default=0)
+    nightly_rate_ugx = models.PositiveIntegerField(null=True, blank=True)
     note = models.TextField(blank=True)
     cancellation_reason = models.TextField(blank=True)
     occasion = models.CharField(max_length=100, blank=True)

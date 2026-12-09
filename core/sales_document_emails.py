@@ -237,7 +237,7 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
                 ]
             ),
         ),
-        Spacer(1, 8 * mm),
+        Spacer(1, 14 * mm),
     ]
 
     date_label = (
@@ -382,13 +382,15 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
     )
 
     payment_details = [
-        ("MOBILE MONEY", "Airtel Pay: 4396292 | Mobile Money: 571554"),
-        ("BANK TRANSFER", "Bank: Absa Bank"),
-        ("", "Account Name: Kalitusi Nature Resort LTD"),
-        ("", "Account Number: 6010343540"),
-        ("CONTACT", f"Telephone: {RESORT_PHONE_NUMBERS}"),
-        ("", "Email: info@kalitusi.com"),
-        ("", "Website: https://www.kalitusi.com"),
+        (
+            "",
+            f"AIRTEL PAY 4396292 | MOMO 571554 | TEL. {RESORT_PHONE_NUMBERS}",
+        ),
+        (
+            "",
+            "BANK: Absa Bank | ACCOUNT NAME: Kalitusi Nature Resort LTD | "
+            "ACCOUNT NUMBER: 6010343540",
+        ),
     ]
     if document.note:
         payment_details.append(("NOTE", document.note))
@@ -396,15 +398,10 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
         [
             Table(
                 [
-                    [
-                        paragraph(label, "KalitusiInvoicePaymentLabel")
-                        if label
-                        else "",
-                        paragraph(value),
-                    ]
+                    [paragraph(f"{label}: {value}" if label else value)]
                     for label, value in payment_details
                 ],
-                colWidths=[34 * mm, content_width - 34 * mm],
+                colWidths=[content_width],
                 style=TableStyle(
                     [
                         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -660,6 +657,12 @@ def send_reservation_confirmation_invoice(
                 or 0
             )
             nights = (reservation.check_out - reservation.check_in).days
+            quantity = nights if reservation.nightly_rate_ugx is not None else 1
+            unit_cost = (
+                reservation.nightly_rate_ugx
+                if reservation.nightly_rate_ugx is not None
+                else total
+            )
             document = SalesDocument.objects.create(
                 category=SalesDocument.Category.COTTAGE,
                 document_type=SalesDocument.DocumentType.INVOICE,
@@ -680,8 +683,8 @@ def send_reservation_confirmation_invoice(
             SalesDocumentLine.objects.create(
                 document=document,
                 description=f"{reservation.lodge.name} accommodation ({nights} nights)",
-                quantity=1,
-                unit_cost_ugx=total,
+                quantity=quantity,
+                unit_cost_ugx=unit_cost,
                 line_total_ugx=total,
             )
 

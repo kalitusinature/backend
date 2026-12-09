@@ -405,13 +405,12 @@ def _email_layout(
     )
     return (
         '<!doctype html><html lang="en"><body '
-        'style="margin:0;padding:24px;background:#f4f7f5;'
+        'style="margin:0;padding:0;background:#ffffff;'
         'font-family:Arial,Helvetica,sans-serif;color:#24332d;">'
         '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
-        'style="border-collapse:collapse;"><tr><td align="center">'
-        '<table role="presentation" width="600" cellspacing="0" cellpadding="0" '
-        'style="width:100%;max-width:600px;background:#ffffff;border-radius:12px;'
-        'border-collapse:separate;padding:24px;">'
+        'style="width:100%;border-collapse:collapse;"><tr><td>'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+        'style="width:100%;background:#ffffff;border-collapse:collapse;padding:24px;">'
         f'<tr><td align="center" style="padding:8px 8px 24px;">{logo_html}</td></tr>'
         f'<tr><td><h1 style="margin:0 0 12px;font-size:24px;color:#234b3b;">'
         f'{escape(subject)}</h1><p style="margin:0 0 20px;line-height:1.6;">'

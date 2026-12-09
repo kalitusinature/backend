@@ -1170,6 +1170,7 @@ class StaffReservationSerializer(serializers.ModelSerializer):
             "adults",
             "children",
             "total_due_ugx",
+            "nightly_rate_ugx",
             "amount_paid_ugx",
             "balance_ugx",
             "payment_status",
@@ -1204,6 +1205,9 @@ class StaffReservationSerializer(serializers.ModelSerializer):
 class StaffReservationCreateSerializer(serializers.ModelSerializer):
     lodge = serializers.PrimaryKeyRelatedField(queryset=Lodge.objects.all())
     lodge_name = serializers.CharField(source="lodge.name", read_only=True)
+    nightly_rate_ugx = serializers.IntegerField(
+        min_value=1, max_value=2_147_483_647, required=False, allow_null=True
+    )
     phone = serializers.RegexField(
         regex=r"^\+?[0-9][0-9\s().-]{5,38}[0-9]$", max_length=40
     )
@@ -1223,6 +1227,7 @@ class StaffReservationCreateSerializer(serializers.ModelSerializer):
             "adults",
             "children",
             "total_due_ugx",
+            "nightly_rate_ugx",
             "note",
             "occasion",
             "source",
@@ -1240,10 +1245,24 @@ class StaffReservationCreateSerializer(serializers.ModelSerializer):
             "source": {"required": False, "default": LodgeReservation.Source.STAFF},
             "status": {"required": False, "default": LodgeReservation.Status.PENDING},
             "total_due_ugx": {"required": False, "default": 0},
+            "nightly_rate_ugx": {"required": False, "allow_null": True},
         }
 
     def validate(self, attrs):
         status_value = attrs.get("status", LodgeReservation.Status.PENDING)
+        nightly_rate = attrs.get("nightly_rate_ugx")
+        if status_value == LodgeReservation.Status.CONFIRMED and not nightly_rate:
+            raise serializers.ValidationError(
+                {"nightly_rate_ugx": "Enter the cottage price per night to confirm this reservation."}
+            )
+        if nightly_rate is not None:
+            nights = (attrs["check_out"] - attrs["check_in"]).days
+            total_due = nightly_rate * nights
+            if total_due > 2_147_483_647:
+                raise serializers.ValidationError(
+                    {"nightly_rate_ugx": "The calculated reservation total is too large."}
+                )
+            attrs["total_due_ugx"] = total_due
         validate_lodge_stay(
             lodge=attrs["lodge"],
             check_in=attrs["check_in"],
@@ -1256,6 +1275,9 @@ class StaffReservationCreateSerializer(serializers.ModelSerializer):
 
 
 class StaffReservationUpdateSerializer(serializers.ModelSerializer):
+    nightly_rate_ugx = serializers.IntegerField(
+        min_value=1, max_value=2_147_483_647, required=False, allow_null=True
+    )
     cancellation_reason = serializers.CharField(
         required=False, allow_blank=True, max_length=1000
     )
@@ -1285,6 +1307,7 @@ class StaffReservationUpdateSerializer(serializers.ModelSerializer):
             "adults",
             "children",
             "total_due_ugx",
+            "nightly_rate_ugx",
             "note",
             "cancellation_reason",
             "occasion",
@@ -1328,9 +1351,27 @@ class StaffReservationUpdateSerializer(serializers.ModelSerializer):
         check_out = attrs.get("check_out", reservation.check_out)
         adults = attrs.get("adults", reservation.adults)
         children = attrs.get("children", reservation.children)
-        total_due = attrs.get("total_due_ugx", reservation.total_due_ugx)
-        paid = _verified_payment_total(reservation)
-        if total_due < paid:
+        nightly_rate = attrs.get("nightly_rate_ugx", reservation.nightly_rate_ugx)
+        next_status = attrs.get("status", reservation.status)
+        if (
+            next_status == LodgeReservation.Status.CONFIRMED
+            and reservation.status != LodgeReservation.Status.CONFIRMED
+            and nightly_rate is None
+        ):
+            raise serializers.ValidationError(
+                {"nightly_rate_ugx": "Enter the cottage price per night to confirm this reservation."}
+            )
+        if nightly_rate is not None:
+            total_due = nightly_rate * (check_out - check_in).days
+            if total_due > 2_147_483_647:
+                raise serializers.ValidationError(
+                    {"nightly_rate_ugx": "The calculated reservation total is too large."}
+                )
+            attrs["nightly_rate_ugx"] = nightly_rate
+            attrs["total_due_ugx"] = total_due
+        else:
+            total_due = attrs.get("total_due_ugx", reservation.total_due_ugx)
+        if total_due < _verified_payment_total(reservation):
             raise serializers.ValidationError(
                 {
                     "total_due_ugx": (
