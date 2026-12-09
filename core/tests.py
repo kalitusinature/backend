@@ -2123,7 +2123,7 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
         self.assertIn("Account Number | 6010343540", confirmation_email.body)
         self.assertEqual(len(confirmation_email.attachments), 1)
         invoice_filename, invoice_pdf, content_type = confirmation_email.attachments[0]
-        self.assertTrue(invoice_filename.startswith("Invoice-COT-"))
+        self.assertTrue(invoice_filename.startswith("Kalitusi-Invoice-COT-"))
         self.assertEqual(content_type, "application/pdf")
         self.assertTrue(invoice_pdf.startswith(b"%PDF"))
         self.assertIn(b"6010343540", invoice_pdf)
@@ -4763,8 +4763,23 @@ class StaffSalesDocumentApiTests(TestCase):
             "Kalitusi Management",
         )
         attachment = send_email.call_args.kwargs["attachments"][0]
+        self.assertEqual(
+            attachment[0],
+            f"Kalitusi-Invoice-{reserved.data['number']}.pdf",
+        )
         self.assertEqual(attachment[2], "application/pdf")
         self.assertTrue(attachment[1].startswith(b"%PDF"))
+        for payment_detail in (
+            b"Airtel Pay: 4396292",
+            b"Mobile Money: 571554",
+            b"Bank: Absa Bank",
+            b"Account Name: Kalitusi Nature Resort LTD",
+            b"Account Number: 6010343540",
+            b"Telephone: 0200907407 / 0393101675",
+            b"Email: info@kalitusi.com",
+            b"Website: https://www.kalitusi.com",
+        ):
+            self.assertIn(payment_detail, attachment[1])
         stored_invoice = SalesDocument.objects.get(pk=reserved.data["id"])
         self.assertEqual(
             stored_invoice.invoice_email_status,
