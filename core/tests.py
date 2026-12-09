@@ -4556,6 +4556,7 @@ class StaffApiTests(TestCase):
         self.client.delete(f"/api/v1/staff/lodge-blockouts/{blockout_id}/")
 
 
+@override_settings(RESEND_API_KEY="", EMAIL_HOST="", DEFAULT_FROM_EMAIL="")
 class StaffSalesDocumentApiTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -4712,6 +4713,10 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(reserved.data["lodge_name"], "Lake Cottage")
         self.assertEqual(send_email.call_count, 1)
         self.assertEqual(send_email.call_args.args[2], ["billing@example.com"])
+        self.assertEqual(
+            reserved.data["invoice_email_status"],
+            SalesDocument.InvoiceEmailStatus.SENT,
+        )
         self.assertIn("Invoice #" + reserved.data["number"], send_email.call_args.args[0])
         self.assertIn("Number of Nights: 2", send_email.call_args.args[1])
         self.assertIn("Number of Guests: 1", send_email.call_args.args[1])
@@ -4741,7 +4746,7 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(manual.data["total_ugx"], 85000)
         self.assertEqual(
             manual.data["invoice_email_status"],
-            SalesDocument.InvoiceEmailStatus.PENDING,
+            SalesDocument.InvoiceEmailStatus.FAILED,
         )
         receipt = self.client.post(
             "/api/v1/staff/invoices/cottages/",
