@@ -17,6 +17,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from reportlab.platypus.doctemplate import LayoutError
 from redis.exceptions import RedisError
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import ValidationError
@@ -4897,6 +4898,109 @@ class StaffSalesDocumentApiTests(TestCase):
             format="json",
         )
         self.assertEqual(denied.status_code, 403)
+
+    def test_invoice_pdf_layout_error_is_recorded_as_failed_email(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            email="stay@example.com",
+            phone="+256700000020",
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+        )
+        with (
+            patch(
+                "core.sales_document_emails._invoice_pdf",
+                side_effect=LayoutError("invoice layout too large"),
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    reservation_id=reservation.id,
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+
+        self.assertEqual(created.status_code, 201)
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        self.assertEqual(
+            document.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.FAILED,
+        )
+        self.assertEqual(document.invoice_email_error, "invoice layout too large")
+
+    def test_stale_invoice_email_can_be_retried_but_active_send_is_blocked(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            email="stay@example.com",
+            phone="+256700000020",
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+        )
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    reservation_id=reservation.id,
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        document.invoice_email_status = SalesDocument.InvoiceEmailStatus.SENDING
+        document.invoice_email_last_attempt_at = timezone.now() - timedelta(minutes=6)
+        document.save(
+            update_fields=("invoice_email_status", "invoice_email_last_attempt_at")
+        )
+
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True) as send_email,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            retried = self.client.post(
+                f"/api/v1/staff/invoices/cottages/{document.pk}/resend-email/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(retried.status_code, 200, retried.data)
+        self.assertEqual(send_email.call_count, 1)
+
+        document.refresh_from_db()
+        document.invoice_email_status = SalesDocument.InvoiceEmailStatus.SENDING
+        document.invoice_email_last_attempt_at = timezone.now()
+        document.save(
+            update_fields=("invoice_email_status", "invoice_email_last_attempt_at")
+        )
+        active_attempt = self.client.post(
+            f"/api/v1/staff/invoices/cottages/{document.pk}/resend-email/",
+            {},
+            format="json",
+        )
+        self.assertEqual(active_attempt.status_code, 409)
 
     def test_receipt_requires_payment_and_invoices_require_staff_access(self):
         response = self.client.post(

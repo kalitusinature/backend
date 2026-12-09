@@ -72,7 +72,10 @@ from .email_notifications import (
     notify_staff_password_reset_complete,
     send_staff_password_reset_email,
 )
-from .sales_document_emails import send_cottage_invoice_email
+from .sales_document_emails import (
+    cottage_invoice_email_attempt_is_active,
+    send_cottage_invoice_email,
+)
 from .push_notifications import (
     notify_new_reservation as notify_staff_new_reservation,
     notify_order_status as notify_staff_order_status,
@@ -1193,7 +1196,7 @@ class StaffCottageInvoiceEmailResend(StaffApiMixin, APIView):
             category=SalesDocument.Category.COTTAGE,
             document_type=SalesDocument.DocumentType.INVOICE,
         )
-        if document.invoice_email_status == SalesDocument.InvoiceEmailStatus.SENDING:
+        if cottage_invoice_email_attempt_is_active(document):
             return Response(
                 {"detail": "The invoice email is already being sent."},
                 status=status.HTTP_409_CONFLICT,

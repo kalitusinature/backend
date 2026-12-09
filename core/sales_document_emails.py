@@ -1,5 +1,5 @@
 import logging
-from datetime import date
+from datetime import date, timedelta
 from html import escape as escape_html
 from io import BytesIO
 from pathlib import Path
@@ -14,11 +14,14 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus.doctemplate import LayoutError
 
 from .email_notifications import _email_layout, _send_email
 from .models import ResortConfiguration, SalesDocument
 
 logger = logging.getLogger(__name__)
+
+COTTAGE_INVOICE_EMAIL_STALE_AFTER = timedelta(minutes=5)
 
 FOREST = colors.HexColor("#174b3a")
 TEAL = colors.HexColor("#008b92")
@@ -450,6 +453,16 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
     return subject, message, html
 
 
+def cottage_invoice_email_attempt_is_active(document: SalesDocument) -> bool:
+    if document.invoice_email_status != SalesDocument.InvoiceEmailStatus.SENDING:
+        return False
+    last_attempt = document.invoice_email_last_attempt_at
+    return (
+        last_attempt is not None
+        and timezone.now() - last_attempt < COTTAGE_INVOICE_EMAIL_STALE_AFTER
+    )
+
+
 def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool:
     with transaction.atomic():
         document = (
@@ -467,7 +480,7 @@ def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool
             and not force
         ):
             return False
-        if document.invoice_email_status == SalesDocument.InvoiceEmailStatus.SENDING:
+        if cottage_invoice_email_attempt_is_active(document):
             return False
         if not document.customer_email:
             document.invoice_email_status = SalesDocument.InvoiceEmailStatus.FAILED
@@ -514,7 +527,7 @@ def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool
             "The email provider did not accept the invoice. Check the email "
             "provider configuration and logs, then retry."
         )
-    except (OSError, ValueError, TypeError) as exception:
+    except (OSError, ValueError, TypeError, LayoutError) as exception:
         sent = False
         error = str(exception)[:500] or "The invoice email could not be prepared."
         logger.exception("Could not send cottage invoice %s.", document.number)
