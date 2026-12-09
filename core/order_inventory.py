@@ -7,13 +7,13 @@ from .models import Order, Product
 
 def deduct_order_inventory_once(order, actor, *, force_stage=False):
     from purchasing.models import (
-        InventoryLocation,
         InventoryStockBalance,
         InventoryStockMovement,
         PurchasingItem,
         StockDeduction,
     )
     from purchasing.services import (
+        get_main_inventory_location,
         post_inventory_movement,
         recipe_quantity_in_item_units,
     )
@@ -30,10 +30,7 @@ def deduct_order_inventory_once(order, actor, *, force_stage=False):
     )
     if not created:
         return
-    location, _ = InventoryLocation.objects.get_or_create(
-        code="MAIN",
-        defaults={"name": "Main Store", "location_type": "store"},
-    )
+    location = get_main_inventory_location()
     stage_status = {
         "confirmed": Order.Status.ACCEPTED,
         "prepared": Order.Status.PREPARING,

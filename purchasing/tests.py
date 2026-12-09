@@ -1359,9 +1359,13 @@ class InventoryRecipeManagementApiTests(TestCase):
     def test_order_deducts_recipe_quantities_once_and_preparation_cancellation_records_wastage(self):
         saved = self.save_recipe()
         self.assertEqual(saved.status_code, 201, saved.data)
+        self.location.code = "LEGACY-MAIN"
+        self.location.save(update_fields=("code",))
         order = self.create_order()
         accepted = self.update_order(order, Order.Status.ACCEPTED)
         self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.location.refresh_from_db()
+        self.assertEqual(self.location.code, "MAIN")
         for item, expected in (
             (self.eggs, Decimal("494")),
             (self.chapatti, Decimal("497")),

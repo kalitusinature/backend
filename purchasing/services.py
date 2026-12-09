@@ -1,7 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -65,6 +65,36 @@ def purchasing_settings():
         raise ValidationError(
             {"detail": "Purchasing finance accounts have not been configured."}
         ) from error
+
+
+def get_main_inventory_location():
+    location = InventoryLocation.objects.filter(code="MAIN").first()
+    if location:
+        return location
+
+    location = InventoryLocation.objects.filter(name="Main Store").first()
+    if location:
+        location.code = "MAIN"
+        location.save(update_fields=("code",))
+        return location
+
+    try:
+        with transaction.atomic():
+            return InventoryLocation.objects.create(
+                name="Main Store",
+                code="MAIN",
+                location_type="store",
+            )
+    except IntegrityError:
+        location = InventoryLocation.objects.filter(code="MAIN").first()
+        if location:
+            return location
+        location = InventoryLocation.objects.filter(name="Main Store").first()
+        if location:
+            location.code = "MAIN"
+            location.save(update_fields=("code",))
+            return location
+        raise
 
 
 def audit(actor, object_type, object_id, action, details=None):
@@ -646,10 +676,7 @@ def confirm_goods_receipt(receipt_id, actor):
                 unit_cost_ugx=receipt_line.unit_cost_ugx,
                 receipt_line=receipt_line,
             )
-            location, _ = InventoryLocation.objects.get_or_create(
-                code="MAIN",
-                defaults={"name": "Main Store", "location_type": "store"},
-            )
+            location = get_main_inventory_location()
             batch = None
             if receipt_line.batch_number or receipt_line.expiry_date:
                 batch = InventoryStockBatch.objects.create(
@@ -947,10 +974,7 @@ def post_purchase_return(return_id, actor):
         )
         if return_line.quantity > receipt_line.accepted_quantity - previously_returned:
             raise ValidationError({"detail": "Return quantity exceeds the unreturned accepted quantity."})
-        location, _ = InventoryLocation.objects.get_or_create(
-            code="MAIN",
-            defaults={"name": "Main Store", "location_type": "store"},
-        )
+        location = get_main_inventory_location()
         location_balance = InventoryStockBalance.objects.filter(
             item=item, location=location
         ).first()
