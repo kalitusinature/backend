@@ -4675,6 +4675,7 @@ class StaffSalesDocumentApiTests(TestCase):
                 "/api/v1/staff/invoices/cottages/",
                 self.payload(
                     reservation_id=reservation.id,
+                    customer_email="billing@example.com",
                     due_date=(check_in - timedelta(days=1)).isoformat(),
                     items=[
                         {
@@ -4709,7 +4710,7 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(reserved.data["due_date"], (check_in - timedelta(days=1)).isoformat())
         self.assertEqual(reserved.data["lodge_name"], "Lake Cottage")
         self.assertEqual(send_email.call_count, 1)
-        self.assertEqual(send_email.call_args.args[2], ["stay@example.com"])
+        self.assertEqual(send_email.call_args.args[2], ["billing@example.com"])
         self.assertIn("Invoice #" + reserved.data["number"], send_email.call_args.args[0])
         self.assertIn("Number of Nights: 2", send_email.call_args.args[1])
         self.assertIn("Number of Guests: 1", send_email.call_args.args[1])
@@ -4732,7 +4733,7 @@ class StaffSalesDocumentApiTests(TestCase):
             stored_invoice.invoice_email_status,
             SalesDocument.InvoiceEmailStatus.SENT,
         )
-        self.assertEqual(stored_invoice.invoice_email_recipient, "stay@example.com")
+        self.assertEqual(stored_invoice.invoice_email_recipient, "billing@example.com")
         self.assertIsNotNone(stored_invoice.invoice_email_sent_at)
         self.assertEqual(manual.status_code, 201)
         self.assertEqual(manual.data["company_name"], "")
@@ -4842,6 +4843,7 @@ class StaffSalesDocumentApiTests(TestCase):
                 "/api/v1/staff/invoices/cottages/",
                 self.payload(
                     reservation_id=reservation.id,
+                    customer_email="",
                     items=[
                         {
                             "description": "Lake Cottage stay",

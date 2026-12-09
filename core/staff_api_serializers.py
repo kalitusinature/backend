@@ -921,7 +921,7 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                     errors["lodge_id"] = "The selected cottage does not match the reservation."
                 attrs["lodge"] = reservation.lodge
                 attrs["customer_name"] = reservation.guest_name
-                attrs["customer_email"] = reservation.email
+                attrs["customer_email"] = attrs.get("customer_email") or reservation.email
                 attrs["customer_phone"] = reservation.phone
                 attrs["service"] = reservation.lodge.name
                 attrs["document_date"] = reservation.check_in
