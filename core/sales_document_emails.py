@@ -7,6 +7,7 @@ from xml.sax.saxutils import escape
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
@@ -17,7 +18,13 @@ from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Tabl
 from reportlab.platypus.doctemplate import LayoutError
 
 from .email_notifications import _email_layout, _send_email
-from .models import ResortConfiguration, SalesDocument
+from .models import (
+    LodgeReservation,
+    Payment,
+    ResortConfiguration,
+    SalesDocument,
+    SalesDocumentLine,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +306,26 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
                 "or another method arranged with the resort.",
                 "CottageInvoiceMuted",
             ),
+            paragraph("BANK TRANSFER DETAILS", "CottageInvoiceSection"),
+            Table(
+                [
+                    [paragraph("Account name"), paragraph("Kalitusi Nature Resort LTD")],
+                    [paragraph("Bank"), paragraph("Absa Bank")],
+                    [paragraph("Account number"), paragraph("6010343540")],
+                ],
+                colWidths=[48 * mm, 124 * mm],
+                style=TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (0, -1), PALE),
+                        ("GRID", (0, 0), (-1, -1), 0.5, GRID),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                        ("TOPPADDING", (0, 0), (-1, -1), 6),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ]
+                ),
+            ),
             Spacer(1, 8 * mm),
             paragraph(
                 "Thank you for choosing Kalitusi Resort. We look forward to "
@@ -316,6 +343,7 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
         bottomMargin=18 * mm,
         title=f"Cottage Invoice {document.number}",
         author=business_name,
+        pageCompression=0,
     )
     document_pdf.build(story)
     return stream.getvalue()
@@ -522,6 +550,72 @@ def cottage_invoice_email_attempt_is_active(document: SalesDocument) -> bool:
         last_attempt is not None
         and timezone.now() - last_attempt < COTTAGE_INVOICE_EMAIL_STALE_AFTER
     )
+
+
+def send_reservation_confirmation_invoice(
+    reservation: LodgeReservation,
+) -> bool:
+    with transaction.atomic():
+        reservation = (
+            LodgeReservation.objects.select_for_update()
+            .select_related("lodge")
+            .get(pk=reservation.pk)
+        )
+        document = SalesDocument.objects.filter(
+            reservation=reservation,
+            category=SalesDocument.Category.COTTAGE,
+            document_type=SalesDocument.DocumentType.INVOICE,
+        ).first()
+        if document is None:
+            total = reservation.total_due_ugx
+            amount_paid = (
+                reservation.payments.filter(status=Payment.Status.VERIFIED).aggregate(
+                    total=Sum("amount_ugx")
+                )["total"]
+                or 0
+            )
+            nights = (reservation.check_out - reservation.check_in).days
+            document = SalesDocument.objects.create(
+                category=SalesDocument.Category.COTTAGE,
+                document_type=SalesDocument.DocumentType.INVOICE,
+                customer_name=reservation.guest_name,
+                customer_email=reservation.email,
+                customer_phone=reservation.phone,
+                service=reservation.lodge.name,
+                document_date=timezone.localdate(),
+                start_date=reservation.check_in,
+                end_date=reservation.check_out,
+                payment_method=Payment.Method.OTHER,
+                amount_paid_ugx=min(amount_paid, total),
+                total_ugx=total,
+                subtotal_ugx=total,
+                lodge=reservation.lodge,
+                reservation=reservation,
+            )
+            SalesDocumentLine.objects.create(
+                document=document,
+                description=f"{reservation.lodge.name} accommodation ({nights} nights)",
+                quantity=1,
+                unit_cost_ugx=total,
+                line_total_ugx=total,
+            )
+
+        if document.invoice_email_status not in (
+            SalesDocument.InvoiceEmailStatus.SENT,
+            SalesDocument.InvoiceEmailStatus.SENDING,
+        ):
+            document.invoice_email_status = SalesDocument.InvoiceEmailStatus.PENDING
+            document.invoice_email_recipient = document.customer_email
+            document.invoice_email_error = ""
+            document.save(
+                update_fields=(
+                    "invoice_email_status",
+                    "invoice_email_recipient",
+                    "invoice_email_error",
+                )
+            )
+
+    return send_cottage_invoice_email(document.pk, force=True)
 
 
 def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool:

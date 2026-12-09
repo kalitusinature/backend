@@ -1280,10 +1280,18 @@ def notify_reservation_status(
     previous_status: str | None = None,
 ) -> None:
     reservation_html = _reservation_email_html(reservation)
-    customer_heading, customer_message, customer_html = (
-        _reservation_customer_email(reservation)
+    is_new_confirmation = (
+        reservation.status == LodgeReservation.Status.CONFIRMED
+        and previous_status != LodgeReservation.Status.CONFIRMED
     )
-    if reservation.email:
+    if is_new_confirmation:
+        from .sales_document_emails import send_reservation_confirmation_invoice
+
+        send_reservation_confirmation_invoice(reservation)
+    elif reservation.email:
+        customer_heading, customer_message, customer_html = (
+            _reservation_customer_email(reservation)
+        )
         _send_email(
             f"{customer_heading} ({reservation.reference})",
             customer_message,

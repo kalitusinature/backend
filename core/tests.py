@@ -2103,6 +2103,8 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
         reservation = LodgeReservation.objects.get(
             reference=response.data["reference"]
         )
+        reservation.total_due_ugx = 240000
+        reservation.save(update_fields=["total_due_ugx"])
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {self.staff_token.key}"
         )
@@ -2114,7 +2116,21 @@ class TransactionalEmailAndPasswordResetTests(TestCase):
             )
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(len(mail.outbox), 2)
-        self.assertIn("Confirmed", mail.outbox[0].subject)
+        confirmation_email = mail.outbox[0]
+        self.assertIn("Your Reservation Invoice", confirmation_email.subject)
+        self.assertIn("Reservation Guest", confirmation_email.body)
+        self.assertIn("Total Invoice Amount: UGX 240,000", confirmation_email.body)
+        self.assertIn("Account Number | 6010343540", confirmation_email.body)
+        self.assertEqual(len(confirmation_email.attachments), 1)
+        invoice_filename, invoice_pdf, content_type = confirmation_email.attachments[0]
+        self.assertTrue(invoice_filename.startswith("Invoice-COT-"))
+        self.assertEqual(content_type, "application/pdf")
+        self.assertTrue(invoice_pdf.startswith(b"%PDF"))
+        self.assertIn(b"6010343540", invoice_pdf)
+        self.assertEqual(
+            SalesDocument.objects.get(reservation=reservation).total_ugx,
+            240000,
+        )
         self.assertEqual(mail.outbox[1].to, ["admin@example.com"])
 
     def test_reservation_status_emails_have_distinct_customer_copy(self):
