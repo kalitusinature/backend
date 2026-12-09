@@ -4940,6 +4940,47 @@ class StaffSalesDocumentApiTests(TestCase):
         )
         self.assertEqual(document.invoice_email_error, "invoice layout too large")
 
+    def test_unexpected_invoice_email_error_is_recorded_instead_of_staying_pending(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            email="stay@example.com",
+            phone="+256700000020",
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+        )
+        with (
+            patch(
+                "core.sales_document_emails._invoice_pdf",
+                side_effect=RuntimeError("unexpected backend error"),
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    reservation_id=reservation.id,
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+
+        self.assertEqual(created.status_code, 201)
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        self.assertEqual(
+            document.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.FAILED,
+        )
+        self.assertIn("RuntimeError", document.invoice_email_error)
+
     def test_stale_invoice_email_can_be_retried_but_active_send_is_blocked(self):
         self.login_as_staff()
         check_in = date.today() + timedelta(days=7)

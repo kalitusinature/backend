@@ -531,6 +531,13 @@ def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool
         sent = False
         error = str(exception)[:500] or "The invoice email could not be prepared."
         logger.exception("Could not send cottage invoice %s.", document.number)
+    except Exception as exception:
+        sent = False
+        error = (
+            "The invoice email failed unexpectedly "
+            f"({type(exception).__name__}). Check server logs and retry."
+        )
+        logger.exception("Unexpected error sending cottage invoice %s.", document.number)
 
     document.invoice_email_status = (
         SalesDocument.InvoiceEmailStatus.SENT
