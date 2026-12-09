@@ -22,6 +22,7 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "reservations", "label": "Reservations"},
     {"id": "payment-receipts", "label": "Payment receipts"},
     {"id": "invoices", "label": "Invoices"},
+    {"id": "send-email", "label": "Send email"},
     {"id": "lodges", "label": "Lodges & cottages"},
     {"id": "settings", "label": "Settings"},
 )
@@ -47,6 +48,7 @@ PAGE_ACCESS_ROUTES = (
     ("/api/v1/staff/payments/", ("payment-receipts", "pos")),
     ("/api/v1/staff/payment-receipts/", ("payment-receipts",)),
     ("/api/v1/staff/invoices/", ("invoices",)),
+    ("/api/v1/staff/outgoing-emails/", ("send-email",)),
     ("/api/v1/staff/settings/audit/", ("settings",)),
     ("/api/v1/staff/settings/", ("settings",)),
     ("/api/v1/staff/notifications/", ("account",)),

@@ -190,6 +190,9 @@ def _send_with_resend_api(
     html_message: str | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
     from_email: str | None = None,
+    cc_recipients: list[str] | None = None,
+    bcc_recipients: list[str] | None = None,
+    idempotency_key: str | None = None,
 ) -> bool:
     resend_attachments = [
         {
@@ -202,6 +205,8 @@ def _send_with_resend_api(
         {
             "from": from_email or settings.DEFAULT_FROM_EMAIL,
             "to": recipients,
+            **({"cc": cc_recipients} if cc_recipients else {}),
+            **({"bcc": bcc_recipients} if bcc_recipients else {}),
             "subject": subject,
             "text": message,
             **({"html": html_message} if html_message else {}),
@@ -215,6 +220,7 @@ def _send_with_resend_api(
             "Authorization": f"Bearer {settings.RESEND_API_KEY}",
             "Content-Type": "application/json",
             "User-Agent": "kalitusi-backend/1.0",
+            **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
         },
         method="POST",
     )
@@ -249,7 +255,7 @@ def _send_with_resend_api(
     logger.info(
         "Resend API accepted email for %s (%d recipient(s)).",
         reference,
-        len(recipients),
+        len(recipients) + len(cc_recipients or []) + len(bcc_recipients or []),
     )
     return True
 

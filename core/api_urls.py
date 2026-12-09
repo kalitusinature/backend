@@ -110,6 +110,17 @@ from .review_api_views import (
     ReviewAccessView,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
+from .outgoing_email_api_views import (
+    StaffOutgoingEmailAttachmentDownload,
+    StaffOutgoingEmailDetail,
+    StaffOutgoingEmailDraftAttachmentDownload,
+    StaffOutgoingEmailDraftDetail,
+    StaffOutgoingEmailDraftListCreate,
+    StaffOutgoingEmailDraftSend,
+    StaffOutgoingEmailListCreate,
+    StaffOutgoingEmailRetry,
+    StaffOutgoingEmailSend,
+)
 
 urlpatterns = [
     path("customer/auth/signup/", CustomerSignup.as_view(), name="customer_signup"),
@@ -413,6 +424,61 @@ urlpatterns = [
         "staff/payment-receipts/<int:pk>/resend/",
         StaffPaymentReceiptResend.as_view(),
         name="staff_api_payment_receipt_resend",
+    ),
+    path(
+        "staff/outgoing-emails/",
+        StaffOutgoingEmailListCreate.as_view(),
+        name="staff_api_outgoing_emails",
+    ),
+    path(
+        "staff/outgoing-emails/send/",
+        StaffOutgoingEmailSend.as_view(),
+        name="staff_api_outgoing_email_send",
+    ),
+    path(
+        "staff/outgoing-emails/drafts/",
+        StaffOutgoingEmailDraftListCreate.as_view(),
+        name="staff_api_outgoing_email_drafts",
+    ),
+    path(
+        "staff/outgoing-emails/drafts/<int:pk>/",
+        StaffOutgoingEmailDraftDetail.as_view(),
+        name="staff_api_outgoing_email_draft_detail",
+    ),
+    path(
+        "staff/outgoing-emails/drafts/<int:pk>/send/",
+        StaffOutgoingEmailDraftSend.as_view(),
+        name="staff_api_outgoing_email_draft_send",
+    ),
+    path(
+        "staff/outgoing-emails/drafts/<int:pk>/attachments/<int:attachment_id>/download/",
+        StaffOutgoingEmailDraftAttachmentDownload.as_view(),
+        name="staff_api_outgoing_email_draft_attachment_download",
+    ),
+    path(
+        "staff/outgoing-emails/drafts/<int:pk>/attachments/<int:attachment_id>/",
+        StaffOutgoingEmailDraftAttachmentDownload.as_view(),
+        name="staff_api_outgoing_email_draft_attachment",
+    ),
+    path(
+        "staff/outgoing-emails/<int:pk>/",
+        StaffOutgoingEmailDetail.as_view(),
+        name="staff_api_outgoing_email_detail",
+    ),
+    path(
+        "staff/outgoing-emails/<int:pk>/retry/",
+        StaffOutgoingEmailRetry.as_view(),
+        name="staff_api_outgoing_email_retry",
+    ),
+    path(
+        "staff/outgoing-emails/<int:pk>/attachments/<int:attachment_id>/download/",
+        StaffOutgoingEmailAttachmentDownload.as_view(),
+        name="staff_api_outgoing_email_attachment_download",
+    ),
+    path(
+        "staff/outgoing-emails/<int:pk>/attachments/<int:attachment_id>/",
+        StaffOutgoingEmailAttachmentDownload.as_view(),
+        name="staff_api_outgoing_email_attachment",
     ),
     path("staff/dashboard/", StaffDashboard.as_view(), name="staff_api_dashboard"),
     path("staff/pos/catalog/", StaffPOSCatalog.as_view(), name="staff_api_pos_catalog"),

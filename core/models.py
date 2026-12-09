@@ -889,6 +889,159 @@ class SalesDocumentLine(models.Model):
         super().save(*args, **kwargs)
 
 
+class OutgoingEmail(models.Model):
+    class Status(models.TextChoices):
+        SENDING = "sending", "Sending"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="outgoing_emails_created",
+    )
+    last_attempt_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="outgoing_emails_attempted",
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.SENDING, db_index=True
+    )
+    to = models.JSONField(default=list)
+    cc = models.JSONField(default=list, blank=True)
+    bcc = models.JSONField(default=list, blank=True)
+    recipient_search = models.TextField(blank=True)
+    from_email = models.CharField(
+        max_length=150, default="Kalitusi Nature Resort <info@kalitusi.com>"
+    )
+    subject = models.CharField(max_length=250)
+    body_html = models.TextField(blank=True)
+    body_text = models.TextField(blank=True)
+    idempotency_key = models.CharField(max_length=128)
+    payload_hash = models.CharField(max_length=64)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=300, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("created_by", "idempotency_key"),
+                name="unique_outgoing_email_idempotency_per_staff",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=("status", "-created_at")),
+        ]
+
+
+class OutgoingEmailDraft(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        SENT = "sent", "Sent"
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="outgoing_email_drafts_created",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="outgoing_email_drafts_updated",
+    )
+    status = models.CharField(
+        max_length=8, choices=Status.choices, default=Status.DRAFT, db_index=True
+    )
+    to = models.JSONField(default=list)
+    cc = models.JSONField(default=list, blank=True)
+    bcc = models.JSONField(default=list, blank=True)
+    subject = models.CharField(max_length=250, blank=True)
+    body_html = models.TextField(blank=True)
+    body_text = models.TextField(blank=True)
+    sent_email = models.ForeignKey(
+        OutgoingEmail,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="source_drafts",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-pk"]
+        indexes = [
+            models.Index(fields=("status", "-updated_at")),
+        ]
+
+
+class OutgoingEmailAttempt(models.Model):
+    class Status(models.TextChoices):
+        SENDING = "sending", "Sending"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+
+    email = models.ForeignKey(
+        OutgoingEmail, on_delete=models.CASCADE, related_name="attempts"
+    )
+    initiated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="outgoing_email_attempts",
+    )
+    status = models.CharField(max_length=12, choices=Status.choices)
+    error = models.CharField(max_length=300, blank=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["started_at", "pk"]
+
+
+class OutgoingEmailAttachment(models.Model):
+    email = models.ForeignKey(
+        OutgoingEmail,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="attachments",
+    )
+    draft = models.ForeignKey(
+        OutgoingEmailDraft,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="attachments",
+    )
+    file_name = models.CharField(max_length=120)
+    content_type = models.CharField(max_length=64)
+    size_bytes = models.PositiveIntegerField()
+    content = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(email__isnull=False, draft__isnull=True)
+                    | models.Q(email__isnull=True, draft__isnull=False)
+                ),
+                name="outgoing_attachment_has_one_owner",
+            ),
+        ]
+
+
 class StaffProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
