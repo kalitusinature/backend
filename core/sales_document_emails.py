@@ -1,22 +1,15 @@
 import logging
 from datetime import date, timedelta
 from html import escape as escape_html
-from io import BytesIO
-from pathlib import Path
 from xml.sax.saxutils import escape
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.doctemplate import LayoutError
 
+from .document_pdf import DocumentPDFLine, build_document_pdf, format_document_date
 from .email_notifications import _email_layout, _send_email
 from .models import (
     LodgeReservation,
@@ -41,394 +34,37 @@ def _money(amount: int) -> str:
     return f"UGX {amount:,}"
 
 
-def _paragraph(value, style):
-    return Paragraph(escape(str(value)), style)
-
-
-def _invoice_date_label(value: date) -> str:
-    suffix = "th"
-    if value.day % 100 not in (11, 12, 13):
-        suffix = {1: "st", 2: "nd", 3: "rd"}.get(value.day % 10, "th")
-    return f"{value.day}{suffix} {value:%b %Y}"
-
-
 def _invoice_pdf(document: SalesDocument) -> bytes:
-    logo_source = (
-        Path(settings.BASE_DIR)
-        / "core"
-        / "static"
-        / "core"
-        / "Kalitusi_Invoice_Logo.png"
-    )
-    ink = colors.HexColor("#111111")
-    muted = colors.HexColor("#a3a3a3")
-    styles = getSampleStyleSheet()
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceBrand",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Times-Bold",
-            fontSize=20,
-            leading=23,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceSubtitle",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Times-Roman",
-            fontSize=13,
-            leading=16,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceWebsite",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica",
-            fontSize=8,
-            leading=10,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceType",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica",
-            fontSize=16,
-            leading=19,
-            textColor=muted,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceNumber",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica",
-            fontSize=5.5,
-            leading=7,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceMeta",
-            parent=styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.5,
-            leading=11,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceMetaRight",
-            parent=styles["KalitusiInvoiceMeta"],
-            alignment=TA_CENTER,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceTableHeader",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica-Bold",
-            fontSize=7,
-            leading=9,
-            textColor=muted,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceItem",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica-Bold",
-            fontSize=8.5,
-            leading=10,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceDescription",
-            parent=styles["KalitusiInvoiceItem"],
-            alignment=TA_LEFT,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceTotal",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica-Bold",
-            fontSize=9.5,
-            leading=12,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoicePaymentLabel",
-            parent=styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=7.5,
-            leading=9,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoicePayment",
-            parent=styles["Normal"],
-            fontName="Helvetica",
-            fontSize=7.5,
-            leading=9,
-            textColor=ink,
-        )
-    )
-    styles.add(
-        ParagraphStyle(
-            name="KalitusiInvoiceThankYou",
-            parent=styles["Normal"],
-            alignment=TA_CENTER,
-            fontName="Helvetica-Bold",
-            fontSize=17,
-            leading=21,
-            textColor=ink,
-        )
-    )
-
-    def paragraph(value, style="KalitusiInvoicePayment"):
-        return _paragraph(value, styles[style])
-
-    content_width = 174 * mm
-    stream = BytesIO()
-    logo = Image(logo_source, width=42 * mm, height=31 * mm, kind="proportional")
-    brand = [
-        paragraph("KALITUSI", "KalitusiInvoiceBrand"),
-        paragraph("NATURE RESORT", "KalitusiInvoiceSubtitle"),
-        paragraph("www.kalitusi.com", "KalitusiInvoiceWebsite"),
-    ]
-    invoice_heading = [
-        paragraph("INVOICE", "KalitusiInvoiceType"),
-        paragraph(document.number, "KalitusiInvoiceNumber"),
-    ]
-    story = [
-        Table(
-            [[logo, brand, invoice_heading]],
-            colWidths=[49 * mm, 75 * mm, 50 * mm],
-            style=TableStyle(
-                [
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ]
-            ),
-        ),
-        Spacer(1, 14 * mm),
-    ]
-
     date_label = (
-        f"{_invoice_date_label(document.start_date)} - "
-        f"{_invoice_date_label(document.end_date)}"
+        f"{format_document_date(document.start_date)} – "
+        f"{format_document_date(document.end_date)}"
         if document.start_date and document.end_date
-        else _invoice_date_label(document.document_date)
+        else format_document_date(document.document_date)
     )
-    left_details = [
-        ("NAME", document.customer_name or "Guest"),
-        *(
-            [("COMPANY", document.company_name)]
-            if document.company_name
-            else []
-        ),
-        ("LOCATION", document.location or "Fort Portal"),
-        ("PHONE NUMBER", document.customer_phone or "-"),
-        *(
-            [("EMAIL", document.customer_email)]
-            if document.customer_email
-            else []
-        ),
-    ]
-    right_details = [
-        ("SERVICE", document.service or (document.lodge.name if document.lodge_id else "-")),
-        ("DATE", date_label),
-        *(
-            [("DUE DATE", _invoice_date_label(document.due_date))]
-            if document.due_date
-            else []
-        ),
-    ]
-    metadata_rows = []
-    metadata_styles = [
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 1.5 * mm),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5 * mm),
-    ]
-    for row_index in range(max(len(left_details), len(right_details))):
-        left = (
-            paragraph(
-                f"{left_details[row_index][0]}: {left_details[row_index][1]}",
-                "KalitusiInvoiceMeta",
+    return build_document_pdf(
+        number=document.number,
+        document_type=document.document_type,
+        customer_name=document.customer_name or "Walk-in customer",
+        company_name=document.company_name,
+        location=document.location or "—",
+        phone=document.customer_phone or "—",
+        email=document.customer_email,
+        service=document.service or "—",
+        date_label=date_label,
+        due_date=document.due_date,
+        items=[
+            DocumentPDFLine(
+                description=item.description,
+                quantity=str(item.quantity),
+                unit_cost_ugx=item.unit_cost_ugx,
+                line_total_ugx=item.line_total_ugx,
             )
-            if row_index < len(left_details)
-            else ""
-        )
-        right = (
-            paragraph(
-                f"{right_details[row_index][0]}: {right_details[row_index][1]}",
-                "KalitusiInvoiceMetaRight",
-            )
-            if row_index < len(right_details)
-            else ""
-        )
-        metadata_rows.append([left, "", right])
-        if left:
-            metadata_styles.append(
-                ("LINEBELOW", (0, row_index), (0, row_index), 0.5, ink, None, [1, 1])
-            )
-        if right:
-            metadata_styles.append(
-                ("LINEBELOW", (2, row_index), (2, row_index), 0.5, ink, None, [1, 1])
-            )
-    story.extend(
-        [
-            Table(
-                metadata_rows,
-                colWidths=[86 * mm, 8 * mm, 80 * mm],
-                style=TableStyle(metadata_styles),
-            ),
-            Spacer(1, 4 * mm),
-        ]
+            for item in document.items.all()
+        ],
+        total_ugx=document.total_ugx,
+        amount_paid_ugx=document.amount_paid_ugx,
+        note=document.note,
     )
-
-    items = list(document.items.all())
-    item_rows = [
-        [
-            paragraph("DESCRIPTION", "KalitusiInvoiceTableHeader"),
-            paragraph("QTY", "KalitusiInvoiceTableHeader"),
-            paragraph("UNIT COST", "KalitusiInvoiceTableHeader"),
-            paragraph("TOTAL", "KalitusiInvoiceTableHeader"),
-        ]
-    ]
-    for item in items:
-        item_rows.append(
-            [
-                paragraph(item.description, "KalitusiInvoiceDescription"),
-                paragraph(item.quantity, "KalitusiInvoiceItem"),
-                paragraph(f"{item.unit_cost_ugx:,}", "KalitusiInvoiceItem"),
-                paragraph(f"{item.line_total_ugx:,}", "KalitusiInvoiceItem"),
-            ]
-        )
-    empty_rows = max(0, 7 - len(items))
-    item_rows.extend([["", "", "", ""] for _ in range(empty_rows)])
-    balance = max(document.total_ugx - document.amount_paid_ugx, 0)
-    paid_details = (
-        f"   PAID: {document.amount_paid_ugx:,} UGX"
-        if document.amount_paid_ugx
-        else ""
-    )
-    item_rows.append(
-        [
-            paragraph(f"TOTAL BAL:{paid_details}", "KalitusiInvoiceTotal"),
-            "",
-            "",
-            paragraph(f"UGX {balance:,}", "KalitusiInvoiceTotal"),
-        ]
-    )
-    row_heights = [8 * mm] + [None] * len(items) + [11 * mm] * empty_rows + [10 * mm]
-    story.extend(
-        [
-            Table(
-                item_rows,
-                colWidths=[
-                    content_width * 0.33,
-                    content_width * 0.10,
-                    content_width * 0.23,
-                    content_width * 0.34,
-                ],
-                rowHeights=row_heights,
-                repeatRows=1,
-                style=TableStyle(
-                    [
-                        ("GRID", (0, 0), (-1, -1), 1.2, ink),
-                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                        ("ALIGN", (0, 1), (0, -2), "LEFT"),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 2 * mm),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 2 * mm),
-                        ("TOPPADDING", (0, 0), (-1, -1), 1.5 * mm),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5 * mm),
-                        ("SPAN", (0, -1), (2, -1)),
-                        ("LINEABOVE", (0, -1), (-1, -1), 1.5, ink),
-                    ]
-                ),
-            ),
-            Spacer(1, 2 * mm),
-        ]
-    )
-
-    payment_details = [
-        (
-            "",
-            f"AIRTEL PAY 4396292 | MOMO 571554 | TEL. {RESORT_PHONE_NUMBERS}",
-        ),
-        (
-            "",
-            "BANK: Absa Bank | ACCOUNT NAME: Kalitusi Nature Resort LTD | "
-            "ACCOUNT NUMBER: 6010343540",
-        ),
-    ]
-    if document.note:
-        payment_details.append(("NOTE", document.note))
-    story.extend(
-        [
-            Table(
-                [
-                    [paragraph(f"{label}: {value}" if label else value)]
-                    for label, value in payment_details
-                ],
-                colWidths=[content_width],
-                style=TableStyle(
-                    [
-                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 1 * mm),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 1 * mm),
-                        ("TOPPADDING", (0, 0), (-1, -1), 0.6 * mm),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0.6 * mm),
-                    ]
-                ),
-            ),
-            Spacer(1, 8 * mm),
-            paragraph("THANK YOU", "KalitusiInvoiceThankYou"),
-        ]
-    )
-    document_pdf = SimpleDocTemplate(
-        stream,
-        pagesize=A4,
-        rightMargin=18 * mm,
-        leftMargin=18 * mm,
-        topMargin=14 * mm,
-        bottomMargin=14 * mm,
-        title=f"Kalitusi Invoice {document.number}",
-        author="Kalitusi Nature Resort",
-        pageCompression=0,
-    )
-    document_pdf.build(story)
-    return stream.getvalue()
 
 
 def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:

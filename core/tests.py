@@ -1580,6 +1580,10 @@ class PaymentReceiptApiTests(TestCase):
 
         receipt = PaymentReceipt.objects.get(number=partial.data["receipt_number"])
         self.assertTrue(bytes(receipt.pdf_data).startswith(b"%PDF"))
+        self.assertIn(b"RECEIPT", bytes(receipt.pdf_data))
+        self.assertIn(b"DESCRIPTION", bytes(receipt.pdf_data))
+        self.assertIn(b"TOTAL BAL:", bytes(receipt.pdf_data))
+        self.assertIn(b"POS-RECEIPT-1", bytes(receipt.pdf_data))
         self.assertEqual(receipt.total_due_ugx, 20000)
         self.assertEqual(receipt.paid_to_date_ugx, 5000)
         self.assertEqual(receipt.balance_ugx, 15000)
@@ -1587,6 +1591,7 @@ class PaymentReceiptApiTests(TestCase):
         self.assertEqual(attachment[0], f"{receipt.number}.pdf")
         self.assertEqual(attachment[2], "application/pdf")
         self.assertTrue(attachment[1].startswith(b"%PDF"))
+        self.assertEqual(attachment[1], bytes(receipt.pdf_data))
 
         final = self._record_payment(
             amount_ugx=15000,
@@ -5135,14 +5140,12 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(attachment[2], "application/pdf")
         self.assertTrue(attachment[1].startswith(b"%PDF"))
         for payment_detail in (
-            b"Airtel Pay: 4396292",
-            b"Mobile Money: 571554",
-            b"Bank: Absa Bank",
-            b"Account Name: Kalitusi Nature Resort LTD",
-            b"Account Number: 6010343540",
-            b"Telephone: 0200907407 / 0393101675",
-            b"Email: info@kalitusi.com",
-            b"Website: https://www.kalitusi.com",
+            b"AIRTEL PAY 4396292",
+            b"MOMO 571554",
+            b"TEL. 0200907407 / 0393101675",
+            b"BANK: Absa Bank",
+            b"ACCOUNT NAME: Kalitusi Nature Resort LTD",
+            b"ACCOUNT NUMBER: 6010343540",
         ):
             self.assertIn(payment_detail, attachment[1])
         stored_invoice = SalesDocument.objects.get(pk=reserved.data["id"])
