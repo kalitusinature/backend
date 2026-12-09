@@ -1185,6 +1185,237 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
         )
 
 
+def _reverse_sales_document_journal_entries(order, payment_ids, actor):
+    from purchasing.models import JournalEntry
+    from purchasing.services import create_journal_entry
+
+    sources = []
+    if order.order_type == Order.OrderType.EXTERNAL_BUSINESS:
+        sources.append(("external_order_sale", order.pk))
+        if not _external_order_has_consumed_stock(order):
+            sources.append(("external_order_cogs", order.pk))
+        sources.extend(
+            ("external_order_payment", payment_id) for payment_id in payment_ids
+        )
+    elif order.order_type == Order.OrderType.FARM_SALE:
+        sources.append((JournalEntry.SourceType.FARM_SALE, order.pk))
+        sources.extend(
+            (JournalEntry.SourceType.FARM_SALE_PAYMENT, payment_id)
+            for payment_id in payment_ids
+        )
+
+    for source_type, source_id in sources:
+        original = JournalEntry.objects.filter(
+            source_type=source_type,
+            source_id=source_id,
+        ).first()
+        if not original or JournalEntry.objects.filter(reversal_of=original).exists():
+            continue
+
+        lines = list(original.lines.select_related("account").all())
+        if not lines:
+            raise ValidationError(
+                {
+                    "accounting": (
+                        f"Journal entry {original.reference} has no lines to reverse."
+                    )
+                }
+            )
+        create_journal_entry(
+            source_type="sales_document_deletion",
+            source_id=original.pk,
+            entry_date=timezone.localdate(),
+            memo=f"Deletion reversal of {original.reference}",
+            actor=actor,
+            reversal_of=original,
+            entries=[
+                (
+                    line.account,
+                    line.credit_ugx,
+                    line.debit_ugx,
+                    f"Deletion reversal: {line.description}",
+                )
+                for line in lines
+            ],
+        )
+
+
+def _external_order_has_consumed_stock(order):
+    from purchasing.models import InventoryStockMovement
+
+    return (
+        InventoryStockMovement.objects.filter(
+            source_type__in=("external_order", "order"),
+            source_id=str(order.pk),
+            movement_type__in=(
+                InventoryStockMovement.MovementType.SALES,
+                InventoryStockMovement.MovementType.WASTAGE,
+            ),
+            quantity_out__gt=0,
+        ).exists()
+        or order.external_ingredients.filter(consumed_quantity__gt=0).exists()
+    )
+
+
+def _reverse_external_order_inventory(order, actor):
+    from purchasing.models import InventoryStockMovement
+    from purchasing.services import post_inventory_movement
+
+    movements = list(
+        InventoryStockMovement.objects.filter(
+            source_type__in=("external_order", "order"),
+            source_id=str(order.pk),
+            quantity_out__gt=0,
+            reversal_of__isnull=True,
+        ).select_related("item", "location", "consumed_product", "batch")
+    )
+    was_prepared = any(
+        movement.movement_type
+        in (
+            InventoryStockMovement.MovementType.SALES,
+            InventoryStockMovement.MovementType.WASTAGE,
+        )
+        for movement in movements
+    )
+    for movement in movements:
+        if movement.reversal_movements.exists():
+            continue
+        post_inventory_movement(
+            item=movement.item,
+            location=movement.location,
+            movement_type=InventoryStockMovement.MovementType.REVERSAL,
+            quantity_in=movement.quantity_out,
+            unit_cost_ugx=movement.unit_cost_ugx,
+            reason=f"Deletion reversal for external order {order.number}",
+            actor=actor,
+            source_type="external_order_deletion",
+            source_id=str(order.pk),
+            idempotency_key=f"invoice-delete:{order.pk}:{movement.pk}:reversal",
+            batch=movement.batch,
+            consumed_product=movement.consumed_product,
+            department="external_business",
+            reversal_of=movement,
+        )
+        if was_prepared:
+            post_inventory_movement(
+                item=movement.item,
+                location=movement.location,
+                movement_type=InventoryStockMovement.MovementType.WASTAGE,
+                quantity_out=movement.quantity_out,
+                unit_cost_ugx=movement.unit_cost_ugx,
+                reason=f"Prepared stock retained after deletion of {order.number}",
+                actor=actor,
+                source_type="external_order_deletion",
+                source_id=str(order.pk),
+                idempotency_key=f"invoice-delete:{order.pk}:{movement.pk}:wastage",
+                consumed_product=movement.consumed_product,
+                department="external_business",
+            )
+
+
+def _delete_sales_document_records(documents, actor):
+    from .models import Payment, PaymentReceipt, StaffNotification
+    from purchasing.models import (
+        ExternalOrderActivity,
+        ExternalOrderDelivery,
+        ExternalOrderDeliveryLine,
+        ExternalOrderIngredient,
+        StockDeduction,
+    )
+
+    document_ids = [document.pk for document in documents]
+    order_ids = {
+        document.external_order_id
+        for document in documents
+        if document.external_order_id
+    }
+    reservation_ids = {
+        document.reservation_id
+        for document in documents
+        if document.reservation_id
+    }
+    orders = list(Order.objects.select_for_update().filter(pk__in=order_ids))
+    reservations = list(
+        LodgeReservation.objects.select_for_update().filter(pk__in=reservation_ids)
+    )
+    for order in orders:
+        payments = list(Payment.objects.select_for_update().filter(order=order))
+        payment_ids = [payment.pk for payment in payments]
+        _reverse_sales_document_journal_entries(order, payment_ids, actor)
+        if (
+            order.order_type == Order.OrderType.EXTERNAL_BUSINESS
+            and order.status != Order.Status.COMPLETED
+        ):
+            _reverse_external_order_inventory(order, actor)
+
+        PaymentReceipt.objects.filter(payment_id__in=payment_ids).delete()
+        Payment.objects.filter(pk__in=payment_ids).delete()
+        ExternalOrderDeliveryLine.objects.filter(delivery__order=order).delete()
+        ExternalOrderDelivery.objects.filter(order=order).delete()
+        ExternalOrderIngredient.objects.filter(order=order).delete()
+        ExternalOrderActivity.objects.filter(order=order).delete()
+        StockDeduction.objects.filter(order=order).delete()
+        StaffNotification.objects.filter(
+            related_type="order",
+            related_id=str(order.pk),
+        ).delete()
+
+    for reservation in reservations:
+        payments = list(
+            Payment.objects.select_for_update().filter(reservation=reservation)
+        )
+        payment_ids = [payment.pk for payment in payments]
+        PaymentReceipt.objects.filter(payment_id__in=payment_ids).delete()
+        Payment.objects.filter(pk__in=payment_ids).delete()
+        StaffNotification.objects.filter(
+            related_type="reservation",
+            related_id=str(reservation.pk),
+        ).delete()
+
+    SalesDocument.objects.filter(pk__in=document_ids).delete()
+    for order in orders:
+        order.delete()
+    for reservation in reservations:
+        reservation.delete()
+
+
+class StaffSalesDocumentDetail(StaffApiMixin, APIView):
+    category = None
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        if self.category not in SalesDocument.Category.values:
+            raise ValidationError({"category": "Unknown document category."})
+        document = get_object_or_404(
+            SalesDocument.objects.select_for_update(),
+            pk=pk,
+            category=self.category,
+        )
+        related_filter = Q(pk=document.pk)
+        if document.external_order_id is not None:
+            related_filter |= Q(external_order_id=document.external_order_id)
+        if document.reservation_id is not None:
+            related_filter |= Q(reservation_id=document.reservation_id)
+        related_documents = SalesDocument.objects.select_for_update().filter(
+            related_filter
+        )
+        if any(
+            cottage_invoice_email_attempt_is_active(related_document)
+            for related_document in related_documents
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "The cottage invoice email is being sent. "
+                        "Try deleting it again later."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        _delete_sales_document_records(list(related_documents), request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class StaffCottageInvoiceEmailResend(StaffApiMixin, APIView):
     def post(self, request, pk):
         with transaction.atomic():

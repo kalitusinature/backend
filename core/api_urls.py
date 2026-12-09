@@ -84,6 +84,7 @@ from .staff_api_views import (
     StaffReservationMarkRead,
     StaffReservationUpdate,
     StaffSalesDocumentListCreate,
+    StaffSalesDocumentDetail,
     StaffCottageInvoiceEmailResend,
     StaffPushSubscriptionView,
     StaffPushVapidPublicKey,
@@ -384,9 +385,19 @@ urlpatterns = [
         name="staff_api_menu_invoices",
     ),
     path(
+        "staff/invoices/menu/<int:pk>/",
+        StaffSalesDocumentDetail.as_view(category="menu"),
+        name="staff_api_menu_invoice_detail",
+    ),
+    path(
         "staff/invoices/cottages/",
         StaffSalesDocumentListCreate.as_view(category="cottage"),
         name="staff_api_cottage_invoices",
+    ),
+    path(
+        "staff/invoices/cottages/<int:pk>/",
+        StaffSalesDocumentDetail.as_view(category="cottage"),
+        name="staff_api_cottage_invoice_detail",
     ),
     path(
         "staff/invoices/cottages/<int:pk>/resend-email/",

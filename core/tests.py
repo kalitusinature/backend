@@ -4694,6 +4694,349 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(empty_receipt.status_code, 400)
         self.assertIn("items", empty_receipt.data)
 
+    def test_staff_can_permanently_delete_invoice_and_line_items(self):
+        self.login_as_staff()
+        created = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(),
+            format="json",
+        )
+        document_id = created.data["id"]
+        line_id = created.data["items"][0]["id"]
+
+        wrong_category = self.client.delete(
+            f"/api/v1/staff/invoices/cottages/{document_id}/"
+        )
+        self.assertEqual(wrong_category.status_code, 404)
+        self.assertTrue(SalesDocument.objects.filter(pk=document_id).exists())
+
+        deleted = self.client.delete(
+            f"/api/v1/staff/invoices/menu/{document_id}/"
+        )
+
+        self.assertEqual(deleted.status_code, 204)
+        self.assertFalse(SalesDocument.objects.filter(pk=document_id).exists())
+        self.assertFalse(SalesDocumentLine.objects.filter(pk=line_id).exists())
+        self.assertEqual(self.client.get("/api/v1/staff/invoices/menu/").data["count"], 0)
+
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Reservation Guest",
+            phone="+256700000020",
+            check_in=date.today() + timedelta(days=5),
+            check_out=date.today() + timedelta(days=6),
+        )
+        reservation_payment = Payment.objects.create(
+            reservation=reservation,
+            amount_ugx=60000,
+            method=Payment.Method.CASH,
+            transaction_reference="INVOICE-DELETE-RESERVATION-PAYMENT",
+            verified_by=self.staff,
+        )
+        reservation_receipt = PaymentReceipt.objects.create(
+            payment=reservation_payment,
+            number="INVOICE-DELETE-RESERVATION-RECEIPT",
+            verification_token_digest="f" * 64,
+            total_due_ugx=60000,
+            paid_to_date_ugx=60000,
+            balance_ugx=0,
+            pdf_data=b"test-pdf",
+        )
+        reservation_review = CustomerReview.objects.create(
+            lodge=self.lodge,
+            reservation=reservation,
+            reviewer_name="Reservation Guest",
+            rating=5,
+            comment="Remove with reservation",
+        )
+        reservation_read = StaffReservationRead.objects.create(
+            user=self.staff,
+            reservation=reservation,
+        )
+        cottage_document = SalesDocument.objects.create(
+            category=SalesDocument.Category.COTTAGE,
+            document_type=SalesDocument.DocumentType.INVOICE,
+            customer_name=reservation.guest_name,
+            document_date=date.today(),
+            payment_method=Payment.Method.CASH,
+            total_ugx=60000,
+            subtotal_ugx=60000,
+            lodge=self.lodge,
+            reservation=reservation,
+        )
+        cottage_line = SalesDocumentLine.objects.create(
+            document=cottage_document,
+            description="Lake Cottage accommodation",
+            quantity=1,
+            unit_cost_ugx=60000,
+            line_total_ugx=60000,
+        )
+
+        cottage_deleted = self.client.delete(
+            f"/api/v1/staff/invoices/cottages/{cottage_document.pk}/"
+        )
+
+        self.assertEqual(cottage_deleted.status_code, 204)
+        self.assertFalse(LodgeReservation.objects.filter(pk=reservation.pk).exists())
+        self.assertFalse(SalesDocumentLine.objects.filter(pk=cottage_line.pk).exists())
+        self.assertFalse(Payment.objects.filter(pk=reservation_payment.pk).exists())
+        self.assertFalse(PaymentReceipt.objects.filter(pk=reservation_receipt.pk).exists())
+        self.assertFalse(CustomerReview.objects.filter(pk=reservation_review.pk).exists())
+        self.assertFalse(StaffReservationRead.objects.filter(pk=reservation_read.pk).exists())
+
+    def test_deleting_external_order_invoice_removes_linked_records_and_reverses_journals(self):
+        from purchasing.models import (
+            ExternalOrderActivity,
+            ExternalOrderDelivery,
+            ExternalOrderDeliveryLine,
+            ExternalOrderIngredient,
+        )
+
+        self.login_as_staff()
+        order = Order.objects.create(
+            guest_name="Business Guest",
+            phone="+256700000030",
+            order_type=Order.OrderType.EXTERNAL_BUSINESS,
+            location="External delivery",
+            business_name="Test Business",
+            status=Order.Status.PREPARING,
+            total_ugx=40000,
+        )
+        order_item = OrderItem.objects.create(
+            order=order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=40000,
+            quantity=1,
+            line_total_ugx=40000,
+        )
+        payment = Payment.objects.create(
+            order=order,
+            amount_ugx=10000,
+            method=Payment.Method.CASH,
+            transaction_reference="INVOICE-DELETE-ORDER-PAYMENT",
+            verified_by=self.staff,
+        )
+        receipt = PaymentReceipt.objects.create(
+            payment=payment,
+            number="INVOICE-DELETE-ORDER-RECEIPT",
+            verification_token_digest="a" * 64,
+            total_due_ugx=40000,
+            paid_to_date_ugx=10000,
+            balance_ugx=30000,
+            pdf_data=b"test-pdf",
+        )
+        review = CustomerReview.objects.create(
+            product=self.product,
+            order=order,
+            reviewer_name="Business Guest",
+            rating=5,
+            comment="Remove with order",
+        )
+        document = SalesDocument.objects.create(
+            category=SalesDocument.Category.MENU,
+            document_date=date.today(),
+            payment_method=Payment.Method.CASH,
+            total_ugx=40000,
+            external_order=order,
+        )
+        line = SalesDocumentLine.objects.create(
+            document=document,
+            description="External order",
+            quantity=1,
+            unit_cost_ugx=40000,
+            line_total_ugx=40000,
+        )
+        stock_item = PurchasingItem.objects.create(
+            name="Invoice deletion ingredient",
+            sku="INVOICE-DELETE-INGREDIENT",
+            category="Test",
+        )
+        location = InventoryLocation.objects.create(
+            name="Invoice deletion kitchen",
+            code="INV-DELETE",
+        )
+        inventory_account = FinanceAccount.objects.create(
+            code="INV-DELETE",
+            name="Invoice deletion inventory",
+            account_type=FinanceAccount.AccountType.ASSET,
+        )
+        purchasing_settings, _ = PurchasingSettings.objects.get_or_create(pk=1)
+        purchasing_settings.inventory_account = inventory_account
+        purchasing_settings.grni_account = inventory_account
+        purchasing_settings.payable_account = inventory_account
+        purchasing_settings.cash_account = inventory_account
+        purchasing_settings.bank_account = inventory_account
+        purchasing_settings.expense_account = inventory_account
+        purchasing_settings.tax_asset_account = inventory_account
+        purchasing_settings.save()
+        from purchasing.services import post_inventory_movement
+
+        post_inventory_movement(
+            item=stock_item,
+            location=location,
+            movement_type=InventoryStockMovement.MovementType.OPENING,
+            quantity_in=2,
+            unit_cost_ugx=100,
+            actor=self.staff,
+            source_type="test",
+            source_id="invoice-delete-opening",
+        )
+        stock_movement = post_inventory_movement(
+            item=stock_item,
+            location=location,
+            movement_type=InventoryStockMovement.MovementType.SALES,
+            quantity_out=1,
+            unit_cost_ugx=100,
+            actor=self.staff,
+            source_type="external_order",
+            source_id=str(order.pk),
+            consumed_product=self.product,
+        )
+        ingredient = ExternalOrderIngredient.objects.create(
+            order=order,
+            order_item=order_item,
+            item=stock_item,
+            location=location,
+            required_quantity=1,
+            movement=stock_movement,
+        )
+        delivery = ExternalOrderDelivery.objects.create(
+            order=order,
+            delivery_person="Test Driver",
+            created_by=self.staff,
+        )
+        delivery_line = ExternalOrderDeliveryLine.objects.create(
+            delivery=delivery,
+            order_item=order_item,
+            quantity=1,
+        )
+        activity = ExternalOrderActivity.objects.create(
+            order=order,
+            action="created",
+            actor=self.staff,
+        )
+        stock_deduction = StockDeduction.objects.create(
+            order=order,
+            status_at_deduction=Order.Status.COMPLETED,
+        )
+        account = FinanceAccount.objects.create(
+            code="INVOICE-AR",
+            name="Invoice deletion receivable",
+            account_type=FinanceAccount.AccountType.ASSET,
+        )
+        revenue = FinanceAccount.objects.create(
+            code="INVOICE-REV",
+            name="Invoice deletion revenue",
+            account_type=FinanceAccount.AccountType.INCOME,
+        )
+        sale_entry = JournalEntry.objects.create(
+            source_type="external_order_sale",
+            source_id=order.pk,
+            entry_date=date.today(),
+            memo="External sale",
+            created_by=self.staff,
+        )
+        JournalLine.objects.create(
+            entry=sale_entry,
+            account=account,
+            debit_ugx=40000,
+            description="Receivable",
+        )
+        JournalLine.objects.create(
+            entry=sale_entry,
+            account=revenue,
+            credit_ugx=40000,
+            description="Revenue",
+        )
+        payment_entry = JournalEntry.objects.create(
+            source_type="external_order_payment",
+            source_id=payment.pk,
+            entry_date=date.today(),
+            memo="External payment",
+            created_by=self.staff,
+        )
+        JournalLine.objects.create(
+            entry=payment_entry,
+            account=account,
+            debit_ugx=10000,
+            description="Cash",
+        )
+        JournalLine.objects.create(
+            entry=payment_entry,
+            account=revenue,
+            credit_ugx=10000,
+            description="Receivable settlement",
+        )
+        cogs_entry = JournalEntry.objects.create(
+            source_type="external_order_cogs",
+            source_id=order.pk,
+            entry_date=date.today(),
+            memo="External order COGS",
+            created_by=self.staff,
+        )
+        JournalLine.objects.create(
+            entry=cogs_entry,
+            account=inventory_account,
+            debit_ugx=100,
+            description="COGS",
+        )
+        JournalLine.objects.create(
+            entry=cogs_entry,
+            account=inventory_account,
+            credit_ugx=100,
+            description="Inventory",
+        )
+
+        response = self.client.delete(
+            f"/api/v1/staff/invoices/menu/{document.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 204, response.data)
+        for model, record in (
+            (Order, order),
+            (Payment, payment),
+            (PaymentReceipt, receipt),
+            (CustomerReview, review),
+            (SalesDocument, document),
+            (SalesDocumentLine, line),
+            (OrderItem, order_item),
+            (ExternalOrderIngredient, ingredient),
+            (ExternalOrderDelivery, delivery),
+            (ExternalOrderDeliveryLine, delivery_line),
+            (ExternalOrderActivity, activity),
+            (StockDeduction, stock_deduction),
+        ):
+            self.assertFalse(model.objects.filter(pk=record.pk).exists())
+        reversals = JournalEntry.objects.filter(
+            source_type="sales_document_deletion",
+            reversal_of__in=(sale_entry, payment_entry),
+        )
+        self.assertEqual(reversals.count(), 2)
+        self.assertEqual(
+            sum((line.debit_ugx for entry in reversals for line in entry.lines.all()), 0),
+            50000,
+        )
+        self.assertEqual(
+            sum((line.credit_ugx for entry in reversals for line in entry.lines.all()), 0),
+            50000,
+        )
+        self.assertFalse(JournalEntry.objects.filter(reversal_of=cogs_entry).exists())
+        self.assertEqual(
+            InventoryStockBalance.objects.get(
+                item=stock_item,
+                location=location,
+            ).quantity_on_hand,
+            1,
+        )
+        self.assertEqual(
+            InventoryStockMovement.objects.filter(
+                source_type="external_order_deletion",
+                source_id=str(order.pk),
+            ).count(),
+            2,
+        )
+
     def test_cottage_ledger_records_manual_and_reservation_documents_separately(self):
         self.login_as_staff()
         check_in = date.today() + timedelta(days=7)
