@@ -4737,7 +4737,10 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(manual.status_code, 201)
         self.assertEqual(manual.data["company_name"], "")
         self.assertEqual(manual.data["total_ugx"], 85000)
-        self.assertEqual(manual.data["invoice_email_status"], "")
+        self.assertEqual(
+            manual.data["invoice_email_status"],
+            SalesDocument.InvoiceEmailStatus.PENDING,
+        )
         receipt = self.client.post(
             "/api/v1/staff/invoices/cottages/",
             self.payload(
@@ -4766,6 +4769,57 @@ class StaffSalesDocumentApiTests(TestCase):
                 for item in cottage_ledger.data["results"])
         )
         self.assertEqual(menu_ledger.data["count"], 0)
+
+    def test_walk_in_cottage_invoice_sends_email_and_supports_resend(self):
+        self.login_as_staff()
+        check_in = date.today() + timedelta(days=7)
+
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True) as send_email,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/cottages/",
+                self.payload(
+                    customer_email="walkin@example.com",
+                    lodge_id=self.lodge.id,
+                    start_date=check_in.isoformat(),
+                    end_date=(check_in + timedelta(days=2)).isoformat(),
+                    items=[
+                        {
+                            "description": "Lake Cottage stay",
+                            "quantity": 1,
+                            "unit_cost_ugx": 120000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(send_email.call_count, 1)
+        self.assertEqual(send_email.call_args.args[2], ["walkin@example.com"])
+        self.assertIn("Number of Guests: Not specified", send_email.call_args.args[1])
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        self.assertEqual(
+            document.invoice_email_status,
+            SalesDocument.InvoiceEmailStatus.SENT,
+        )
+
+        listed = self.client.get("/api/v1/staff/invoices/cottages/")
+        self.assertEqual(listed.data["results"][0]["invoice_email_status"], "sent")
+
+        with (
+            patch("core.sales_document_emails._send_email", return_value=True) as resend_email,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            resent = self.client.post(
+                f"/api/v1/staff/invoices/cottages/{document.pk}/resend-email/",
+                {},
+                format="json",
+            )
+        self.assertEqual(resent.status_code, 200, resent.data)
+        self.assertEqual(resend_email.call_count, 1)
 
     def test_failed_cottage_invoice_email_can_be_resent_by_invoice_staff(self):
         self.login_as_staff()

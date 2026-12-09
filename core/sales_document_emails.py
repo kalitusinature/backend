@@ -327,7 +327,11 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         if document.start_date and document.end_date
         else 0
     )
-    guests = reservation.adults + reservation.children if reservation else 0
+    guests = (
+        str(reservation.adults + reservation.children)
+        if reservation
+        else "Not specified"
+    )
     balance = max(document.total_ugx - document.amount_paid_ugx, 0)
     due_date = _format_date(document.due_date)
     subject = (
@@ -340,7 +344,7 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         ("Check-in Date", _format_date(document.start_date)),
         ("Check-out Date", _format_date(document.end_date)),
         ("Number of Nights", str(nights)),
-        ("Number of Guests", str(guests)),
+        ("Number of Guests", guests),
     ]
     detail_rows = "".join(
         "<tr>"
@@ -468,7 +472,7 @@ def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool
         if not document.customer_email:
             document.invoice_email_status = SalesDocument.InvoiceEmailStatus.FAILED
             document.invoice_email_recipient = ""
-            document.invoice_email_error = "The reservation has no customer email address."
+            document.invoice_email_error = "The invoice has no customer email address."
             document.invoice_email_last_attempt_at = timezone.now()
             document.save(
                 update_fields=(

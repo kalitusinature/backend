@@ -1163,7 +1163,6 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
         if (
             document.category == SalesDocument.Category.COTTAGE
             and document.document_type == SalesDocument.DocumentType.INVOICE
-            and document.reservation_id
         ):
             document.invoice_email_status = SalesDocument.InvoiceEmailStatus.PENDING
             document.invoice_email_recipient = document.customer_email
@@ -1193,7 +1192,6 @@ class StaffCottageInvoiceEmailResend(StaffApiMixin, APIView):
             pk=pk,
             category=SalesDocument.Category.COTTAGE,
             document_type=SalesDocument.DocumentType.INVOICE,
-            reservation__isnull=False,
         )
         if document.invoice_email_status == SalesDocument.InvoiceEmailStatus.SENDING:
             return Response(
