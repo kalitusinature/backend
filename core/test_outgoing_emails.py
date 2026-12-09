@@ -57,6 +57,23 @@ class OutgoingEmailAPITests(TestCase):
         data.update(overrides)
         return data
 
+    def test_send_preflight_allows_idempotency_key_header(self):
+        response = self.client.options(
+            self.drafts_url,
+            HTTP_ORIGIN="https://admin.kalitusi.com",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS=(
+                "authorization,content-type,idempotency-key"
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        allowed_headers = [
+            header.strip()
+            for header in response["Access-Control-Allow-Headers"].lower().split(",")
+        ]
+        self.assertIn("idempotency-key", allowed_headers)
+
     def post_email(self, key="manual-send-key-001", **overrides):
         return self.client.post(
             self.collection_url,
