@@ -1842,7 +1842,7 @@ class PaymentReceiptApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data["email_sent"])
         self.assertEqual(attachment["filename"], f"{response.data['receipt_number']}.pdf")
-        self.assertEqual(attachment["content_type"], "application/pdf")
+        self.assertNotIn("content_type", attachment)
         self.assertTrue(
             base64.b64decode(attachment["content"]).startswith(b"%PDF")
         )

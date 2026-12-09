@@ -195,9 +195,8 @@ def _send_with_resend_api(
         {
             "filename": filename,
             "content": base64.b64encode(content).decode("ascii"),
-            "content_type": content_type,
         }
-        for filename, content, content_type in attachments or []
+        for filename, content, _content_type in attachments or []
     ]
     payload = json.dumps(
         {
