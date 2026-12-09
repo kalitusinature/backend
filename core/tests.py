@@ -4717,16 +4717,31 @@ class StaffSalesDocumentApiTests(TestCase):
             reserved.data["invoice_email_status"],
             SalesDocument.InvoiceEmailStatus.SENT,
         )
-        self.assertIn("Invoice #" + reserved.data["number"], send_email.call_args.args[0])
-        self.assertIn("Number of Nights: 2", send_email.call_args.args[1])
-        self.assertIn("Number of Guests: 1", send_email.call_args.args[1])
+        self.assertEqual(
+            send_email.call_args.args[0],
+            "Your Reservation Invoice | Kalitusi Nature Resort",
+        )
+        self.assertIn(
+            f"Invoice Number | {reserved.data['number']}",
+            send_email.call_args.args[1],
+        )
+        self.assertIn("Duration | 2 Nights", send_email.call_args.args[1])
+        self.assertIn("Number of Guests | 1", send_email.call_args.args[1])
         self.assertIn("Lake Cottage stay", send_email.call_args.args[1])
-        self.assertIn("Total Amount: UGX 120,000", send_email.call_args.args[1])
+        self.assertIn("Total Invoice Amount: UGX 120,000", send_email.call_args.args[1])
         self.assertIn("Amount Paid: UGX 0", send_email.call_args.args[1])
         self.assertIn("Outstanding Balance: UGX 120,000", send_email.call_args.args[1])
         self.assertIn("Payment Due Date:", send_email.call_args.args[1])
-        self.assertIn("Contact: 0200907407 / 0393101675", send_email.call_args.args[1])
-        self.assertIn("0200907407 / 0393101675", send_email.call_args.kwargs["html_message"])
+        self.assertIn("Airtel Pay: 4396292", send_email.call_args.args[1])
+        self.assertIn("Bank | Absa Bank", send_email.call_args.args[1])
+        self.assertIn("Account Number | 6010343540", send_email.call_args.args[1])
+        self.assertIn("Email: info@kalitusi.com", send_email.call_args.args[1])
+        self.assertIn(
+            "0200907407 / 0393101675",
+            send_email.call_args.kwargs["html_message"],
+        )
+        self.assertIn("ITEMIZED CHARGES", send_email.call_args.kwargs["html_message"])
+        self.assertIn("info@kalitusi.com", send_email.call_args.kwargs["html_message"])
         self.assertEqual(
             send_email.call_args.kwargs["from_name"],
             "Kalitusi Management",
@@ -4806,7 +4821,7 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(send_email.call_count, 1)
         self.assertEqual(send_email.call_args.args[2], ["walkin@example.com"])
-        self.assertIn("Number of Guests: Not specified", send_email.call_args.args[1])
+        self.assertIn("Number of Guests | Not specified", send_email.call_args.args[1])
         document = SalesDocument.objects.get(pk=created.data["id"])
         self.assertEqual(
             document.invoice_email_status,

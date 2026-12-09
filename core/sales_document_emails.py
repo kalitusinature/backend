@@ -337,26 +337,23 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
     )
     balance = max(document.total_ugx - document.amount_paid_ugx, 0)
     due_date = _format_date(document.due_date)
-    subject = (
-        f"Your Cottage Reservation Invoice – Kalitusi Resort "
-        f"(Invoice #{document.number})"
-    )
+    subject = "Your Reservation Invoice | Kalitusi Nature Resort"
     details = [
         ("Invoice Number", document.number),
         ("Cottage", lodge_name),
-        ("Check-in Date", _format_date(document.start_date)),
-        ("Check-out Date", _format_date(document.end_date)),
-        ("Number of Nights", str(nights)),
+        ("Check-in", _format_date(document.start_date)),
+        ("Check-out", _format_date(document.end_date)),
+        ("Duration", f"{nights} {'Night' if nights == 1 else 'Nights'}"),
         ("Number of Guests", guests),
     ]
     detail_rows = "".join(
-        "<tr>"
-        '<th align="left" style="padding:8px;border-bottom:1px solid #e6ece8;">'
-        f"{escape(label)}</th>"
+        '<tr><td style="padding:8px;border-bottom:1px solid #e6ece8;">'
+        f"<strong>{escape(label)}</strong></td>"
         '<td style="padding:8px;border-bottom:1px solid #e6ece8;">'
         f"{escape(value)}</td></tr>"
         for label, value in details
     )
+    items = list(document.items.all())
     item_rows = "".join(
         "<tr>"
         '<td style="padding:8px;border-bottom:1px solid #e6ece8;">'
@@ -365,78 +362,138 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{escape(_money(item.unit_cost_ugx))}</td>'
         f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{escape(_money(item.line_total_ugx))}</td>'
         "</tr>"
-        for item in document.items.all()
+        for item in items
     )
+    if not item_rows:
+        item_rows = (
+            '<tr><td colspan="4" style="padding:8px;">'
+            "No itemized charges provided.</td></tr>"
+        )
     configuration = ResortConfiguration.objects.filter(pk=1).first()
-    resort_email = (
-        configuration.business_email
-        if configuration and configuration.business_email
-        else settings.DEFAULT_FROM_EMAIL
-    )
     resort_phone = RESORT_PHONE_NUMBERS
     website = (
         configuration.website
         if configuration and configuration.website
         else "https://www.kalitusi.com"
     )
-    greeting = f"Dear {name},\n\nGreetings from Kalitusi Resort!"
+    item_lines = "\n".join(
+        f"{item.description} | {item.quantity} | "
+        f"{_money(item.unit_cost_ugx)} | {_money(item.line_total_ugx)}"
+        for item in items
+    ) or "No itemized charges provided."
     message = (
-        f"{greeting}\n\n"
-        "Thank you for choosing Kalitusi Resort. Your cottage reservation "
-        "invoice has been generated successfully and is attached to this email.\n\n"
-        "Reservation Details\n"
-        + "\n".join(f"- {label}: {value}" for label, value in details)
-        + "\n\nPayment Summary\n"
-        + f"- Total Amount: {_money(document.total_ugx)}\n"
-        + f"- Amount Paid: {_money(document.amount_paid_ugx)}\n"
-        + f"- Outstanding Balance: {_money(balance)}\n"
-        + f"- Payment Due Date: {due_date}\n\n"
-        + "Itemized charges\n"
-        + "\n".join(
-            f"- {item.description}: {item.quantity} × {_money(item.unit_cost_ugx)} "
-            f"= {_money(item.line_total_ugx)}"
-            for item in document.items.all()
-        )
-        + "\n\nPayment instructions: Airtel Pay 4396292; Mobile Money 571554. "
-        f"Contact: {RESORT_PHONE_NUMBERS}. Cash, card at counter, or bank transfer are also "
-        "available by arrangement.\n\n"
-        "Kindly review the attached invoice and arrange payment according to "
-        "these instructions. If you have already made full payment, please "
-        "disregard any balance not yet updated in our system.\n\n"
-        "Please contact our team if you have any questions. We look forward "
-        "to making your stay memorable.\n\n"
-        "Warm regards,\nKalitusi Management\n"
-        f"Website: {website}\nEmail: {resort_email}\nPhone: {resort_phone}"
+        f"Dear {name},\n\n"
+        "Warm greetings from Kalitusi Nature Resort!\n\n"
+        "Thank you for choosing us for your stay. We are delighted to have "
+        "you as our guest.\n\n"
+        "Your cottage reservation invoice has been successfully generated. "
+        "Please find the attached PDF invoice for your records and payment.\n\n"
+        "RESERVATION DETAILS\n"
+        "Description | Details\n"
+        + "\n".join(f"{label} | {value}" for label, value in details)
+        + "\n\nITEMIZED CHARGES\n"
+        "Description | Quantity | Unit Price | Amount\n"
+        + item_lines
+        + "\n\nPAYMENT SUMMARY\n"
+        + f"Total Invoice Amount: {_money(document.total_ugx)}\n"
+        + f"Amount Paid: {_money(document.amount_paid_ugx)}\n"
+        + f"Outstanding Balance: {_money(balance)}\n"
+        + f"Payment Due Date: {due_date}\n\n"
+        + "PAYMENT OPTIONS\n"
+        "You can make your payment using any of the following methods:\n\n"
+        "1. Mobile Money\n"
+        "- Airtel Pay: 4396292\n"
+        "- Mobile Money: 571554\n\n"
+        "2. Bank Transfer\n"
+        "Bank Details | Information\n"
+        "Account Name | Kalitusi Nature Resort LTD\n"
+        "Bank | Absa Bank\n"
+        "Account Number | 6010343540\n\n"
+        "3. Other Payment Methods\n"
+        "- Cash at the resort.\n"
+        "- Card payment at the counter.\n"
+        f"For payment assistance, please contact us on {resort_phone}.\n\n"
+        "IMPORTANT INFORMATION\n"
+        "Kindly review your attached invoice and ensure payment is completed "
+        "by the indicated due date.\n\n"
+        "If you have already made your payment, thank you! Please allow time "
+        "for the payment to be verified and reflected in our records.\n\n"
+        "If you notice any discrepancies in your reservation or invoice, "
+        "kindly contact our team for assistance.\n\n"
+        "We sincerely appreciate your choice of Kalitusi Nature Resort and "
+        "look forward to welcoming you for a wonderful and memorable stay.\n\n"
+        "Warm regards,\n\n"
+        "Management Team\n"
+        "KALITUSI NATURE RESORT\n\n"
+        f"Website: {website}\n"
+        "Email: info@kalitusi.com\n"
+        f"Telephone: {resort_phone}\n\n"
+        "Experience nature. Enjoy comfort. Create memories."
     )
     content_html = (
-        '<p style="line-height:1.6;">Thank you for choosing Kalitusi Resort. '
-        "Your cottage reservation invoice has been generated successfully. "
-        "Please find the invoice attached for your reference and payment.</p>"
-        '<h2 style="font-size:17px;color:#234b3b;">Reservation Details</h2>'
-        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
-        f'style="border-collapse:collapse;margin-bottom:18px;">{detail_rows}</table>'
-        '<h2 style="font-size:17px;color:#234b3b;">Itemized Charges</h2>'
+        '<p style="line-height:1.6;">Warm greetings from '
+        "<strong>Kalitusi Nature Resort!</strong></p>"
+        '<p style="line-height:1.6;">Thank you for choosing us for your stay. '
+        "We are delighted to have you as our guest.</p>"
+        '<p style="line-height:1.6;">Your cottage reservation invoice has been '
+        "successfully generated. Please find the attached PDF invoice for your "
+        "records and payment.</p>"
+        '<h2 style="font-size:17px;color:#234b3b;">RESERVATION DETAILS</h2>'
         '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
         'style="border-collapse:collapse;margin-bottom:18px;">'
         "<thead><tr>"
         '<th align="left" style="padding:8px;">Description</th>'
-        '<th align="right" style="padding:8px;">Qty</th>'
-        '<th align="right" style="padding:8px;">Unit cost</th>'
-        '<th align="right" style="padding:8px;">Total</th>'
+        '<th align="left" style="padding:8px;">Details</th>'
+        f"</tr></thead><tbody>{detail_rows}</tbody></table>"
+        '<h2 style="font-size:17px;color:#234b3b;">ITEMIZED CHARGES</h2>'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+        'style="border-collapse:collapse;margin-bottom:18px;">'
+        "<thead><tr>"
+        '<th align="left" style="padding:8px;">Description</th>'
+        '<th align="right" style="padding:8px;">Quantity</th>'
+        '<th align="right" style="padding:8px;">Unit Price</th>'
+        '<th align="right" style="padding:8px;">Amount</th>'
         f"</tr></thead><tbody>{item_rows}</tbody></table>"
-        '<h2 style="font-size:17px;color:#234b3b;">Payment Summary</h2>'
+        '<h2 style="font-size:17px;color:#234b3b;">PAYMENT SUMMARY</h2>'
         '<p style="line-height:1.7;">'
-        f"<strong>Total Amount:</strong> {escape(_money(document.total_ugx))}<br>"
+        f"<strong>Total Invoice Amount:</strong> {escape(_money(document.total_ugx))}<br>"
         f"<strong>Amount Paid:</strong> {escape(_money(document.amount_paid_ugx))}<br>"
         f"<strong>Outstanding Balance:</strong> {escape(_money(balance))}<br>"
         f"<strong>Payment Due Date:</strong> {escape(due_date)}</p>"
-        '<p style="line-height:1.6;"><strong>Payment instructions:</strong> '
-        f"Airtel Pay 4396292; Mobile Money 571554. Contact: {RESORT_PHONE_NUMBERS}. "
-        "Cash, card at counter, or bank transfer are also available by arrangement."
-        "</p>"
-        '<p style="line-height:1.6;">If you have already paid in full, please '
-        "disregard any balance that has not yet been updated in our system. "
-        "Contact our team if you need assistance. We look forward to welcoming you.</p>"
+        '<h2 style="font-size:17px;color:#234b3b;">PAYMENT OPTIONS</h2>'
+        '<p style="line-height:1.6;">You can make your payment using any of '
+        "the following methods:</p>"
+        '<p style="line-height:1.7;"><strong>1. Mobile Money</strong><br>'
+        "Airtel Pay: 4396292<br>Mobile Money: 571554</p>"
+        '<p style="line-height:1.7;"><strong>2. Bank Transfer</strong></p>'
+        '<table role="presentation" cellspacing="0" cellpadding="0" '
+        'style="border-collapse:collapse;margin-bottom:18px;">'
+        "<thead><tr>"
+        '<th align="left" style="padding:8px;">Bank Details</th>'
+        '<th align="left" style="padding:8px;">Information</th>'
+        "</tr></thead><tbody>"
+        '<tr><td style="padding:8px;">Account Name</td>'
+        '<td style="padding:8px;">Kalitusi Nature Resort LTD</td></tr>'
+        '<tr><td style="padding:8px;">Bank</td>'
+        '<td style="padding:8px;">Absa Bank</td></tr>'
+        '<tr><td style="padding:8px;">Account Number</td>'
+        '<td style="padding:8px;">6010343540</td></tr>'
+        "</tbody></table>"
+        '<p style="line-height:1.7;"><strong>3. Other Payment Methods</strong><br>'
+        "Cash at the resort.<br>Card payment at the counter.</p>"
+        '<p style="line-height:1.6;">For payment assistance, please contact us '
+        f"on {escape(resort_phone)}.</p>"
+        '<h2 style="font-size:17px;color:#234b3b;">IMPORTANT INFORMATION</h2>'
+        '<p style="line-height:1.6;">Kindly review your attached invoice and '
+        "ensure payment is completed by the indicated due date.</p>"
+        '<p style="line-height:1.6;">If you have already made your payment, '
+        "thank you! Please allow time for the payment to be verified and "
+        "reflected in our records.</p>"
+        '<p style="line-height:1.6;">If you notice any discrepancies in your '
+        "reservation or invoice, kindly contact our team for assistance.</p>"
+        '<p style="line-height:1.6;">We sincerely appreciate your choice of '
+        "Kalitusi Nature Resort and look forward to welcoming you for a "
+        "wonderful and memorable stay.</p>"
     )
     html = _email_layout(
         subject,
@@ -444,10 +501,14 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         content_html,
         closing_html=(
             '<tr><td style="padding-top:24px;color:#64736c;font-size:13px;'
-            'line-height:1.7;">Warm regards,<br>Kalitusi Management<br>'
+            'line-height:1.7;">Warm regards,<br><br><strong>Management Team'
+            "</strong><br><strong>KALITUSI NATURE RESORT</strong><br><br>"
             f"<a href=\"{escape_html(website, quote=True)}\">"
-            f"{escape(website)}</a><br>{escape(resort_email)}<br>"
-            f"{escape(resort_phone)}</td></tr>"
+            f"{escape(website)}</a><br>"
+            '<a href="mailto:info@kalitusi.com">info@kalitusi.com</a><br>'
+            f"{escape(resort_phone)}<br><br>"
+            "<em>Experience nature. Enjoy comfort. Create memories.</em>"
+            "</td></tr>"
         ),
     )
     return subject, message, html
