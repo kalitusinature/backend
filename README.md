@@ -191,7 +191,7 @@ The customer reservation form is the Odoo `/reservation` page. The Odoo cottages
 `/staff/` is for authenticated staff accounts. It shows recent orders and reservations, supports status changes, and links to catalog management:
 
 - Orders: open order details, confirm, prepare, mark ready/delivered, cancel with a required reason sent to the customer, or record a verified full/partial payment using its transaction or counter receipt reference. Order statuses can only move forward through the service flow; delivered orders retain the backend `completed` status.
-- Reservations: create manually, search/filter, paginate, set the total due, edit details, record verified payments, confirm, decline, cancel with a required reason sent in the customer apology email, complete, or delete inactive records. Day/week/month calendar views show the status of each stay.
+- Reservations: create manually, search/filter, paginate, set the total due, edit details, record verified payments, confirm, decline, cancel with a required reason sent in the customer apology email, complete, or delete inactive records. Only superusers can delete an inactive reservation with payment history; that permanently removes its payments, receipts, and linked cottage sales documents, so it no longer contributes to reservation payment totals. Active stays cannot be deleted. Day/week/month calendar views show the status of each stay.
 - Payment receipts: search and filter verified payments, view/print or download PDFs, resend customer copies, and review the original transaction reference.
 - Products: create and maintain food/drink items, UGX price, uploaded Cloudinary image, availability, and featured state.
 - Categories: create menu sections and control order/visibility.

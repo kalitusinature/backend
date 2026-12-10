@@ -4529,6 +4529,67 @@ class StaffApiTests(TestCase):
         response = self.client.delete(f"/api/v1/staff/reservations/{reservation_id}/")
         self.assertEqual(response.status_code, 204)
 
+    def test_only_superusers_can_delete_paid_reservations_and_related_records(self):
+        self.login_as_staff()
+        reservation = LodgeReservation.objects.create(
+            lodge=self.lodge,
+            guest_name="Paid Guest",
+            phone="+256700000009",
+            check_in=date.today() + timedelta(days=14),
+            check_out=date.today() + timedelta(days=16),
+            status=LodgeReservation.Status.CANCELLED,
+        )
+        payment = Payment.objects.create(
+            reservation=reservation,
+            amount_ugx=50000,
+            method=Payment.Method.CASH,
+            transaction_reference="RESERVATION-DELETE-PROTECTED-001",
+            verified_by=self.staff,
+        )
+        receipt = PaymentReceipt.objects.create(
+            payment=payment,
+            number="RESERVATION-DELETE-PROTECTED-RECEIPT",
+            verification_token_digest="a" * 64,
+            total_due_ugx=50000,
+            paid_to_date_ugx=50000,
+            balance_ugx=0,
+            pdf_data=b"test-pdf",
+        )
+        document = SalesDocument.objects.create(
+            category=SalesDocument.Category.COTTAGE,
+            document_date=date.today(),
+            payment_method=Payment.Method.CASH,
+            amount_paid_ugx=50000,
+            total_ugx=50000,
+            reservation=reservation,
+        )
+
+        response = self.client.delete(
+            f"/api/v1/staff/reservations/{reservation.id}/"
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(LodgeReservation.objects.filter(pk=reservation.pk).exists())
+        self.assertTrue(Payment.objects.filter(pk=payment.pk).exists())
+        self.assertTrue(PaymentReceipt.objects.filter(pk=receipt.pk).exists())
+        self.assertTrue(SalesDocument.objects.filter(pk=document.pk).exists())
+
+        superuser = get_user_model().objects.create_superuser(
+            username="reservation-superuser",
+            email="superuser@example.com",
+            password="superuser-password",
+        )
+        self.client.force_authenticate(user=superuser)
+        response = self.client.delete(
+            f"/api/v1/staff/reservations/{reservation.id}/"
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(LodgeReservation.objects.filter(pk=reservation.pk).exists())
+        self.assertFalse(Payment.objects.filter(pk=payment.pk).exists())
+        self.assertFalse(PaymentReceipt.objects.filter(pk=receipt.pk).exists())
+        self.assertFalse(SalesDocument.objects.filter(pk=document.pk).exists())
+
     def test_staff_can_manage_blockouts_and_blockouts_reject_active_stays(self):
         self.login_as_staff()
         start = date.today() + timedelta(days=20)

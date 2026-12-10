@@ -37,10 +37,13 @@ from .models import (
     LodgeReservation,
     Order,
     OrderItem,
+    Payment,
+    PaymentReceipt,
     Product,
     ResortConfiguration,
     SalesDocument,
     SalesDocumentLine,
+    StaffNotification,
     StaffProfile,
     StaffPushSubscription,
     StaffReservationRead,
@@ -1801,6 +1804,83 @@ class StaffReservationUpdate(StaffApiMixin, generics.RetrieveUpdateDestroyAPIVie
     serializer_class = StaffReservationUpdateSerializer
     http_method_names = ("get", "patch", "put", "delete", "options", "head")
 
+    def destroy(self, request, *args, **kwargs):
+        try:
+            with transaction.atomic():
+                instance = self.get_object()
+                reservation = LodgeReservation.objects.select_for_update().get(
+                    pk=instance.pk
+                )
+                if reservation.status in (
+                    LodgeReservation.Status.PENDING,
+                    LodgeReservation.Status.CONFIRMED,
+                    LodgeReservation.Status.CHECKED_IN,
+                ):
+                    raise ValidationError(
+                        {
+                            "status": (
+                                "Complete or cancel an active reservation before "
+                                "deleting it."
+                            )
+                        }
+                    )
+
+                payments = list(
+                    Payment.objects.select_for_update().filter(
+                        reservation=reservation
+                    )
+                )
+                if payments:
+                    if not request.user.is_superuser:
+                        raise PermissionDenied(
+                            "Only a superuser can delete a reservation with payment history."
+                        )
+
+                    documents = list(
+                        SalesDocument.objects.select_for_update().filter(
+                            reservation=reservation
+                        )
+                    )
+                    if any(
+                        cottage_invoice_email_attempt_is_active(document)
+                        for document in documents
+                    ):
+                        return Response(
+                            {
+                                "detail": (
+                                    "A cottage invoice email is being sent. "
+                                    "Try deleting the reservation again later."
+                                )
+                            },
+                            status=status.HTTP_409_CONFLICT,
+                        )
+
+                    payment_ids = [payment.pk for payment in payments]
+                    PaymentReceipt.objects.filter(
+                        payment_id__in=payment_ids
+                    ).delete()
+                    Payment.objects.filter(pk__in=payment_ids).delete()
+                    SalesDocument.objects.filter(
+                        pk__in=[document.pk for document in documents]
+                    ).delete()
+                    StaffNotification.objects.filter(
+                        related_type="reservation",
+                        related_id=str(reservation.pk),
+                    ).delete()
+
+                reservation.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This reservation has protected linked records and cannot "
+                        "be deleted."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
     @transaction.atomic
     def update(self, request, *args, **kwargs):
         return super().update(request, *args, **kwargs)
@@ -1838,14 +1918,3 @@ class StaffReservationUpdate(StaffApiMixin, generics.RetrieveUpdateDestroyAPIVie
                 lambda: notify_reservation_staff_status(updated, previous_status),
                 robust=True,
             )
-
-    def perform_destroy(self, instance):
-        if instance.status in (
-            LodgeReservation.Status.PENDING,
-            LodgeReservation.Status.CONFIRMED,
-            LodgeReservation.Status.CHECKED_IN,
-        ):
-            raise ValidationError(
-                {"status": "Complete or cancel an active reservation before deleting it."}
-            )
-        instance.delete()
