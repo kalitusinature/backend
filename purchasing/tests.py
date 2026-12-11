@@ -1039,6 +1039,22 @@ class StaffPOSApiTests(TestCase):
             name="Main Store",
             code="MAIN",
         )
+        finance_settings = PurchasingSettings.objects.get(pk=1)
+        CashFinanceAccount.objects.create(
+            name="POS Cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=finance_settings.cash_account,
+        )
+        CashFinanceAccount.objects.create(
+            name="POS Bank",
+            kind=CashFinanceAccount.AccountKind.BANK,
+            finance_account=finance_settings.bank_account,
+        )
+        CashFinanceAccount.objects.create(
+            name="POS Mobile Money",
+            kind=CashFinanceAccount.AccountKind.MOBILE_MONEY,
+            finance_account=finance_settings.bank_account,
+        )
         post_inventory_movement(
             item=self.item,
             location=self.location,
