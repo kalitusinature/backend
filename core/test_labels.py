@@ -55,6 +55,15 @@ class BarcodeLabelSystemTests(APITestCase):
         item = LabelIdentifier.objects.get(identifier=identifier)
         self.assertEqual(item.status, "activated")
 
+        resolved = self.client.post(
+            reverse("staff_api_pos_resolve"),
+            {"code": identifiers[0]["qr_payload"]},
+            format="json",
+        )
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["type"], "individual")
+        self.assertEqual(resolved.json()["identifier"], identifier)
+
         duplicate = self.client.post(
             reverse("staff_api_label_item_action"),
             {"identifier": identifier, "action": "activate"},
@@ -81,3 +90,52 @@ class BarcodeLabelSystemTests(APITestCase):
         self.assertEqual(data["type"], "product")
         self.assertEqual(data["product"]["name"], "Test Water 500ml")
         self.assertEqual(data["product"]["price_ugx"], 1500)
+
+    def test_product_qr_resolves_without_item_activation(self):
+        response = self.client.post(
+            reverse("staff_api_label_batches"),
+            {
+                "product": self.product.pk,
+                "code_type": "product_qr",
+                "quantity": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        code = response.json()["identifiers"][0]["qr_payload"]
+
+        resolved = self.client.post(
+            reverse("staff_api_pos_resolve"),
+            {"code": code},
+            format="json",
+        )
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["type"], "product")
+        self.assertEqual(resolved.json()["product"]["id"], self.product.pk)
+
+    def test_individual_item_identifiers_remain_unique_between_batches(self):
+        payload = {
+            "product": self.product.pk,
+            "code_type": "both",
+            "quantity": 2,
+        }
+        first = self.client.post(
+            reverse("staff_api_label_batches"), payload, format="json"
+        )
+        second = self.client.post(
+            reverse("staff_api_label_batches"), payload, format="json"
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 201)
+        first_ids = {row["identifier"] for row in first.json()["identifiers"]}
+        second_ids = {row["identifier"] for row in second.json()["identifiers"]}
+        self.assertFalse(first_ids.intersection(second_ids))
+
+        scanned_barcode = second.json()["identifiers"][0]["barcode_payload"]
+        resolved = self.client.post(
+            reverse("staff_api_pos_resolve"),
+            {"code": scanned_barcode},
+            format="json",
+        )
+        self.assertEqual(resolved.status_code, 400)
+        self.assertIn("not available", str(resolved.json()).lower())

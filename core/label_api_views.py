@@ -111,7 +111,7 @@ class StaffLabelBatches(StaffApiMixin, APIView):
         serializer = LabelBatchCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        product = data["product"]
+        product = Product.objects.select_for_update().get(pk=data["product"].pk)
         quantity = data["quantity"]
         batch = LabelBatch.objects.create(
             reference=next_label_reference(),
@@ -131,22 +131,45 @@ class StaffLabelBatches(StaffApiMixin, APIView):
         )
 
         product_payload = f"KALITUSI:PRODUCT:{product.slug}"
+        individual_codes = (
+            LabelBatch.CodeType.INDIVIDUAL_QR,
+            LabelBatch.CodeType.BOTH,
+        )
+        individual_labels = data["code_type"] in individual_codes
+        prefix = (product.sku or "ITEM").upper().replace(" ", "-")
+        next_sequence = 1
+        if individual_labels:
+            latest_identifier = (
+                LabelIdentifier.objects.filter(
+                    product=product,
+                    batch__code_type__in=individual_codes,
+                    identifier__startswith=f"KAL-{prefix}-{product.pk}-",
+                )
+                .order_by("-id")
+                .values_list("identifier", flat=True)
+                .first()
+            )
+            if latest_identifier:
+                try:
+                    next_sequence = int(latest_identifier.rsplit("-", 1)[1]) + 1
+                except ValueError:
+                    raise ValidationError(
+                        {"product": "Could not determine the next item identifier."}
+                    )
         identifiers = []
         for sequence in range(1, quantity + 1):
-            if data["code_type"] in (
-                LabelBatch.CodeType.INDIVIDUAL_QR,
-                LabelBatch.CodeType.BOTH,
-            ):
-                prefix = (product.sku or f"P{product.pk}").upper().replace(" ", "-")
-                identifier = f"KAL-{prefix}-{sequence:06d}"
+            if individual_labels:
+                identifier = (
+                    f"KAL-{prefix}-{product.pk}-{next_sequence + sequence - 1:06d}"
+                )
                 qr_payload = f"KALITUSI:ITEM:{identifier}"
             else:
                 identifier = f"{batch.reference}-{sequence:05d}"
                 qr_payload = product_payload
             barcode_payload = (
-                product.barcode
-                if product.barcode
-                else f"KAL-{product.sku or product.pk}-{sequence:06d}"
+                identifier
+                if individual_labels
+                else product.barcode or f"KAL-{prefix}-{product.pk}"
             )
             identifiers.append(
                 LabelIdentifier(
@@ -325,17 +348,21 @@ class StaffLabelResolve(StaffApiMixin, APIView):
         code = str(request.data.get("code", "")).strip()
         if not code:
             raise ValidationError({"code": "Enter or scan a barcode or QR code."})
+        individual_code_types = (
+            LabelBatch.CodeType.INDIVIDUAL_QR,
+            LabelBatch.CodeType.BOTH,
+        )
         item = (
             LabelIdentifier.objects.select_related("batch", "product")
-            .filter(Q(identifier=code) | Q(qr_payload=code) | Q(barcode_payload=code))
+            .filter(
+                Q(identifier=code) | Q(qr_payload=code),
+                batch__code_type__in=individual_code_types,
+            )
             .first()
         )
         if item:
             return Response({
-                "type": "individual" if item.batch.code_type in (
-                    LabelBatch.CodeType.INDIVIDUAL_QR,
-                    LabelBatch.CodeType.BOTH,
-                ) else "product",
+                "type": "individual",
                 "identifier": item.identifier,
                 "status": item.status,
                 "batch": item.batch.reference,
@@ -345,12 +372,47 @@ class StaffLabelResolve(StaffApiMixin, APIView):
             })
         product = (
             Product.objects.filter(
-                Q(barcode=code)
-                | Q(sku=code)
-                | Q(slug=code)
+                Q(barcode=code) | Q(sku=code) | Q(slug=code)
             ).distinct().first()
         )
         if product:
+            return Response({
+                "type": "product",
+                "identifier": f"KALITUSI:PRODUCT:{product.slug}",
+                "status": "registered",
+                "product": label_product_row(product),
+            })
+        item = (
+            LabelIdentifier.objects.select_related("batch", "product")
+            .filter(
+                barcode_payload=code,
+                batch__code_type__in=individual_code_types,
+            )
+            .first()
+        )
+        if item:
+            return Response({
+                "type": "individual",
+                "identifier": item.identifier,
+                "status": item.status,
+                "batch": item.batch.reference,
+                "batch_number": item.batch_number,
+                "expiry_date": item.expiry_date,
+                "product": label_product_row(item.product),
+            })
+        product_label = (
+            LabelIdentifier.objects.select_related("product")
+            .filter(
+                Q(qr_payload=code) | Q(barcode_payload=code),
+                batch__code_type__in=(
+                    LabelBatch.CodeType.BARCODE,
+                    LabelBatch.CodeType.PRODUCT_QR,
+                ),
+            )
+            .first()
+        )
+        if product_label:
+            product = product_label.product
             return Response({
                 "type": "product",
                 "identifier": f"KALITUSI:PRODUCT:{product.slug}",

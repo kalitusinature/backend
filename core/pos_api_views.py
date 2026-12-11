@@ -109,12 +109,15 @@ class StaffPOSResolve(StaffApiMixin, APIView):
         if not code:
             raise ValidationError({"code": "Enter or scan a barcode or QR code."})
 
+        individual_code_types = (
+            LabelBatch.CodeType.INDIVIDUAL_QR,
+            LabelBatch.CodeType.BOTH,
+        )
         item = (
             LabelIdentifier.objects.select_related("batch", "product")
             .filter(
-                Q(identifier=code)
-                | Q(qr_payload=code)
-                | Q(barcode_payload=code)
+                Q(identifier=code) | Q(qr_payload=code),
+                batch__code_type__in=individual_code_types,
             )
             .first()
         )
@@ -141,20 +144,74 @@ class StaffPOSResolve(StaffApiMixin, APIView):
             Product.objects.filter(
                 Q(barcode=code) | Q(sku=code) | Q(slug=code)
             )
-            .filter(is_available=True, allow_sales=True)
+            .filter(
+                is_available=True,
+                allow_sales=True,
+                categories__in=visible_category_ids(),
+            )
             .distinct()
             .first()
         )
-        if not product:
-            raise ValidationError(
-                {"code": "No available product or active individual item matches this code."}
+        if product:
+            return Response({
+                "type": "product",
+                "identifier": f"KALITUSI:PRODUCT:{product.slug}",
+                "status": "registered",
+                "product": pos_product_row(product),
+            })
+
+        item = (
+            LabelIdentifier.objects.select_related("batch", "product")
+            .filter(
+                barcode_payload=code,
+                batch__code_type__in=individual_code_types,
             )
-        return Response({
-            "type": "product",
-            "identifier": f"KALITUSI:PRODUCT:{product.slug}",
-            "status": "registered",
-            "product": pos_product_row(product),
-        })
+            .first()
+        )
+        if item:
+            if item.status not in (
+                LabelIdentifier.Status.ACTIVATED,
+                LabelIdentifier.Status.ISSUED,
+            ):
+                raise ValidationError(
+                    {"code": f"This individual item is not available. Status: {item.status}."}
+                )
+            return Response({
+                "type": "individual",
+                "identifier": item.identifier,
+                "status": item.status,
+                "batch": item.batch.reference,
+                "batch_number": item.batch_number,
+                "expiry_date": item.expiry_date,
+                "product": pos_product_row(item.product),
+            })
+
+        product_label = (
+            LabelIdentifier.objects.select_related("product")
+            .filter(
+                Q(qr_payload=code) | Q(barcode_payload=code),
+                batch__code_type__in=(
+                    LabelBatch.CodeType.BARCODE,
+                    LabelBatch.CodeType.PRODUCT_QR,
+                ),
+                product__is_available=True,
+                product__allow_sales=True,
+                product__categories__in=visible_category_ids(),
+            )
+            .first()
+        )
+        if product_label:
+            product = product_label.product
+            return Response({
+                "type": "product",
+                "identifier": f"KALITUSI:PRODUCT:{product.slug}",
+                "status": "registered",
+                "product": pos_product_row(product),
+            })
+
+        raise ValidationError(
+            {"code": "No available product or active individual item matches this code."}
+        )
 
 
 def pos_product_row(product):
