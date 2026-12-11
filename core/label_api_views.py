@@ -298,11 +298,15 @@ class StaffLabelItemAction(StaffApiMixin, APIView):
         allowed = ("activate", "unused", "damaged", "lost", "returned", "voided")
         if action not in allowed:
             raise ValidationError({"action": "Invalid item action."})
-        if action == "activate" and item.status in (
-            LabelIdentifier.Status.ACTIVATED,
-            LabelIdentifier.Status.SOLD,
+        if action == "activate" and item.status not in (
+            LabelIdentifier.Status.GENERATED,
+            LabelIdentifier.Status.PRINTED,
+            LabelIdentifier.Status.ISSUED,
+            LabelIdentifier.Status.UNUSED,
         ):
-            raise ValidationError({"identifier": "This item is already activated or sold."})
+            raise ValidationError(
+                {"identifier": f"This item cannot be activated from status {item.status}."}
+            )
         if action != "activate" and item.status in (
             LabelIdentifier.Status.SOLD,
             LabelIdentifier.Status.ACTIVATED,
@@ -310,6 +314,7 @@ class StaffLabelItemAction(StaffApiMixin, APIView):
             raise ValidationError({"identifier": "Sold or activated items cannot be changed."})
 
         previous_status = item.status
+        batch = LabelBatch.objects.select_for_update().get(pk=item.batch_id)
         new_status = {
             "activate": LabelIdentifier.Status.ACTIVATED,
             "unused": LabelIdentifier.Status.UNUSED,
@@ -322,6 +327,12 @@ class StaffLabelItemAction(StaffApiMixin, APIView):
         if action == "activate":
             item.activated_at = timezone.now()
             item.activated_by = request.user
+            batch.quantity_attached += 1
+            update_fields = ["quantity_attached"]
+            if previous_status == LabelIdentifier.Status.UNUSED:
+                batch.quantity_unused = max(0, batch.quantity_unused - 1)
+                update_fields.append("quantity_unused")
+            batch.save(update_fields=update_fields)
         item.save(update_fields=("status", "activated_at", "activated_by"))
         LabelAuditEvent.objects.create(
             batch=item.batch,

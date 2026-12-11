@@ -3,7 +3,7 @@ from django.urls import reverse
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
-from .models import Category, LabelIdentifier, Product
+from .models import Category, LabelBatch, LabelIdentifier, Product
 
 
 class BarcodeLabelSystemTests(APITestCase):
@@ -54,6 +54,9 @@ class BarcodeLabelSystemTests(APITestCase):
         self.assertEqual(activation.status_code, 200)
         item = LabelIdentifier.objects.get(identifier=identifier)
         self.assertEqual(item.status, "activated")
+        batch_record = LabelBatch.objects.get(pk=batch["id"])
+        self.assertEqual(batch_record.quantity_attached, 1)
+        self.assertEqual(batch_record.quantity_unused, 0)
 
         resolved = self.client.post(
             reverse("staff_api_pos_resolve"),
@@ -78,6 +81,57 @@ class BarcodeLabelSystemTests(APITestCase):
         )
         self.assertEqual(reconcile.status_code, 200)
         self.assertEqual(reconcile.json()["quantity_damaged"], 2)
+
+    def test_activation_rejects_unavailable_statuses_and_updates_unused_counts(self):
+        response = self.client.post(
+            reverse("staff_api_label_batches"),
+            {
+                "product": self.product.pk,
+                "code_type": "individual_qr",
+                "quantity": 6,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        batch = LabelBatch.objects.get(pk=response.json()["id"])
+        identifiers = list(batch.identifiers.all())
+
+        identifiers[0].status = LabelIdentifier.Status.UNUSED
+        identifiers[0].save(update_fields=("status",))
+        batch.quantity_unused = 1
+        batch.save(update_fields=("quantity_unused",))
+        activation = self.client.post(
+            reverse("staff_api_label_item_action"),
+            {"identifier": identifiers[0].identifier, "action": "activate"},
+            format="json",
+        )
+        self.assertEqual(activation.status_code, 200)
+        batch.refresh_from_db()
+        self.assertEqual(batch.quantity_attached, 1)
+        self.assertEqual(batch.quantity_unused, 0)
+
+        for item, status_value in zip(
+            identifiers[1:],
+            (
+                LabelIdentifier.Status.DAMAGED,
+                LabelIdentifier.Status.LOST,
+                LabelIdentifier.Status.VOIDED,
+                LabelIdentifier.Status.SOLD,
+                LabelIdentifier.Status.ACTIVATED,
+            ),
+        ):
+            item.status = status_value
+            item.save(update_fields=("status",))
+            rejected = self.client.post(
+                reverse("staff_api_label_item_action"),
+                {"identifier": item.identifier, "action": "activate"},
+                format="json",
+            )
+            self.assertEqual(rejected.status_code, 400, status_value)
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.quantity_attached, 1)
+        self.assertEqual(batch.quantity_unused, 0)
 
     def test_resolve_pos_barcode_to_current_product(self):
         response = self.client.post(
