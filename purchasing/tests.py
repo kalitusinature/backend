@@ -2284,6 +2284,41 @@ class StaffExpenseRequestsApiTests(TestCase):
         self.assertEqual(len(manager_workspace.data["requests"]), 1)
         self.assertFalse(manager_workspace.data["requests"][0]["is_mine"])
 
+    def test_default_categories_are_available_and_selected_category_is_tracked(self):
+        workspace = self.worker_client.get(self.url)
+        self.assertEqual(workspace.status_code, 200, workspace.data)
+        categories = {
+            category["name"]: category["id"]
+            for category in workspace.data["categories"]
+        }
+        expected_categories = {
+            "Bar",
+            "Kitchen",
+            "Maintenance",
+            "Staff",
+            "Animal",
+            "Utilities",
+        }
+        self.assertTrue(expected_categories.issubset(categories))
+        self.assertEqual(
+            FinanceExpenseCategory.objects.get(pk=categories["Bar"]).account_id,
+            FinanceAccount.objects.get(code="5000").pk,
+        )
+
+        payload = {
+            **self.request_data,
+            "category_id": categories["Bar"],
+        }
+        submitted = self.worker_client.post(self.url, payload, format="json")
+
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+        self.assertEqual(submitted.data["category_id"], categories["Bar"])
+        self.assertEqual(submitted.data["category"], "Bar")
+
+        refreshed_workspace = self.worker_client.get(self.url)
+        self.assertEqual(refreshed_workspace.status_code, 200, refreshed_workspace.data)
+        self.assertEqual(refreshed_workspace.data["requests"][0]["category"], "Bar")
+
     def test_manager_approval_posts_expense_and_balanced_journal(self):
         submitted = self.worker_client.post(
             self.url,
