@@ -90,6 +90,133 @@ class Category(models.Model):
         return self.name
 
 
+class LabelBatch(models.Model):
+    class CodeType(models.TextChoices):
+        BARCODE = "barcode", "Barcode"
+        PRODUCT_QR = "product_qr", "Product QR"
+        INDIVIDUAL_QR = "individual_qr", "Individual item QR"
+        BOTH = "both", "Barcode and QR"
+
+    class Status(models.TextChoices):
+        GENERATED = "generated", "Generated"
+        PRINTED = "printed", "Printed"
+        VOIDED = "voided", "Voided"
+
+    reference = models.CharField(max_length=32, unique=True)
+    product = models.ForeignKey(
+        "Product", on_delete=models.PROTECT, related_name="label_batches"
+    )
+    code_type = models.CharField(max_length=20, choices=CodeType.choices)
+    template = models.CharField(max_length=40, default="standard")
+    quantity_generated = models.PositiveIntegerField()
+    quantity_printed = models.PositiveIntegerField(default=0)
+    quantity_attached = models.PositiveIntegerField(default=0)
+    quantity_unused = models.PositiveIntegerField(default=0)
+    quantity_damaged = models.PositiveIntegerField(default=0)
+    quantity_lost = models.PositiveIntegerField(default=0)
+    quantity_returned = models.PositiveIntegerField(default=0)
+    quantity_voided = models.PositiveIntegerField(default=0)
+    label_width_mm = models.DecimalField(
+        max_digits=7, decimal_places=2, default=Decimal("50")
+    )
+    label_height_mm = models.DecimalField(
+        max_digits=7, decimal_places=2, default=Decimal("30")
+    )
+    displayed_price_ugx = models.PositiveIntegerField(default=0)
+    batch_number = models.CharField(max_length=80, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.GENERATED
+    )
+    printed_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_label_batches",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+
+class LabelIdentifier(models.Model):
+    class Status(models.TextChoices):
+        GENERATED = "generated", "Generated"
+        PRINTED = "printed", "Printed"
+        ISSUED = "issued", "Issued"
+        UNUSED = "unused", "Unused"
+        ACTIVATED = "activated", "Activated"
+        DAMAGED = "damaged", "Damaged"
+        LOST = "lost", "Lost"
+        RETURNED = "returned", "Returned"
+        SOLD = "sold", "Sold"
+        VOIDED = "voided", "Voided"
+
+    batch = models.ForeignKey(
+        LabelBatch, on_delete=models.CASCADE, related_name="identifiers"
+    )
+    product = models.ForeignKey(
+        "Product", on_delete=models.PROTECT, related_name="label_identifiers"
+    )
+    identifier = models.CharField(max_length=96, unique=True)
+    qr_payload = models.CharField(max_length=255)
+    barcode_payload = models.CharField(max_length=255, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.GENERATED
+    )
+    activated_at = models.DateTimeField(null=True, blank=True)
+    activated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="activated_label_identifiers",
+    )
+    sold_at = models.DateTimeField(null=True, blank=True)
+    sold_order = models.ForeignKey(
+        "Order",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sold_label_identifiers",
+    )
+    batch_number = models.CharField(max_length=80, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("batch_id", "identifier")
+
+
+class LabelAuditEvent(models.Model):
+    batch = models.ForeignKey(
+        LabelBatch, on_delete=models.CASCADE, related_name="audit_events"
+    )
+    identifier = models.ForeignKey(
+        LabelIdentifier,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_events",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="label_audit_events",
+    )
+    action = models.CharField(max_length=40)
+    previous_status = models.CharField(max_length=20, blank=True)
+    new_status = models.CharField(max_length=20, blank=True)
+    quantity = models.PositiveIntegerField(default=1)
+    reason = models.CharField(max_length=240, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+
 class Product(models.Model):
     class ProductType(models.TextChoices):
         SELLABLE = "sellable", "Sellable Product"
@@ -689,6 +816,9 @@ class Payment(models.Model):
     amount_ugx = models.PositiveIntegerField(validators=[MinValueValidator(1)])
     method = models.CharField(max_length=24, choices=Method.choices)
     transaction_reference = models.CharField(max_length=120)
+    idempotency_key = models.CharField(
+        max_length=120, unique=True, null=True, blank=True
+    )
     status = models.CharField(
         max_length=12, choices=Status.choices, default=Status.VERIFIED
     )

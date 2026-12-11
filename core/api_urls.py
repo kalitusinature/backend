@@ -104,7 +104,15 @@ from .payment_api_views import (
     StaffPaymentReceiptList,
     StaffPaymentReceiptResend,
 )
-from .pos_api_views import StaffPOSCatalog, StaffPOSCheckout
+from .pos_api_views import StaffPOSCatalog, StaffPOSCheckout, StaffPOSResolve
+from .label_api_views import (
+    StaffLabelBatches,
+    StaffLabelItemAction,
+    StaffLabelPdf,
+    StaffLabelReconcile,
+    StaffLabelReprint,
+    StaffLabelResolve,
+)
 from .support_api_views import StaffSupportTicketList, SupportTicketCreate
 from .review_api_views import (
     LodgeReviewListCreate,
@@ -494,7 +502,26 @@ urlpatterns = [
     ),
     path("staff/dashboard/", StaffDashboard.as_view(), name="staff_api_dashboard"),
     path("staff/pos/catalog/", StaffPOSCatalog.as_view(), name="staff_api_pos_catalog"),
+    path("staff/pos/resolve/", StaffPOSResolve.as_view(), name="staff_api_pos_resolve"),
     path("staff/pos/checkout/", StaffPOSCheckout.as_view(), name="staff_api_pos_checkout"),
+    path("staff/labels/batches/", StaffLabelBatches.as_view(), name="staff_api_label_batches"),
+    path(
+        "staff/labels/batches/<int:pk>/reconcile/",
+        StaffLabelReconcile.as_view(),
+        name="staff_api_label_reconcile",
+    ),
+    path(
+        "staff/labels/batches/<int:pk>/pdf/",
+        StaffLabelPdf.as_view(),
+        name="staff_api_label_pdf",
+    ),
+    path(
+        "staff/labels/batches/<int:pk>/reprint/",
+        StaffLabelReprint.as_view(),
+        name="staff_api_label_reprint",
+    ),
+    path("staff/labels/items/action/", StaffLabelItemAction.as_view(), name="staff_api_label_item_action"),
+    path("staff/labels/resolve/", StaffLabelResolve.as_view(), name="staff_api_label_resolve"),
     path(
         "staff/chats/unread/",
         StaffChatUnreadCount.as_view(),

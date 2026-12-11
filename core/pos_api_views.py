@@ -1,7 +1,9 @@
 from uuid import uuid4
+from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
+from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -11,7 +13,15 @@ from .email_notifications import (
     send_order_review_invitation_email,
     send_payment_receipt_email,
 )
-from .models import Category, Order, OrderItem, Payment, Product
+from .models import (
+    Category,
+    LabelBatch,
+    LabelIdentifier,
+    Order,
+    OrderItem,
+    Payment,
+    Product,
+)
 from .category_utils import visible_category_ids
 from .catalog_cache import (
     product_catalog_cache_key,
@@ -25,6 +35,11 @@ from .staff_api_serializers import (
     StaffPaymentReceiptSerializer,
 )
 from .staff_api_views import StaffApiMixin
+from purchasing.models import CashFinanceTransaction
+from purchasing.services import (
+    cash_finance_account_for_payment_method,
+    record_cash_finance_transaction,
+)
 
 
 class POSLineSerializer(serializers.Serializer):
@@ -49,6 +64,14 @@ class POSCheckoutSerializer(serializers.Serializer):
     )
     transaction_reference = serializers.CharField(
         max_length=120, required=False, allow_blank=True
+    )
+    idempotency_key = serializers.CharField(
+        max_length=120, required=False, allow_blank=True
+    )
+    individual_identifiers = serializers.ListField(
+        child=serializers.CharField(max_length=96),
+        required=False,
+        allow_empty=True,
     )
     items = POSLineSerializer(many=True, allow_empty=False)
 
@@ -80,6 +103,93 @@ class POSCheckoutSerializer(serializers.Serializer):
         return attrs
 
 
+class StaffPOSResolve(StaffApiMixin, APIView):
+    def post(self, request):
+        code = str(request.data.get("code", "")).strip()
+        if not code:
+            raise ValidationError({"code": "Enter or scan a barcode or QR code."})
+
+        item = (
+            LabelIdentifier.objects.select_related("batch", "product")
+            .filter(
+                Q(identifier=code)
+                | Q(qr_payload=code)
+                | Q(barcode_payload=code)
+            )
+            .first()
+        )
+        if item:
+            if item.status not in (
+                LabelIdentifier.Status.ACTIVATED,
+                LabelIdentifier.Status.ISSUED,
+            ):
+                raise ValidationError(
+                    {"code": f"This individual item is not available. Status: {item.status}."}
+                )
+            product = item.product
+            return Response({
+                "type": "individual",
+                "identifier": item.identifier,
+                "status": item.status,
+                "batch": item.batch.reference,
+                "batch_number": item.batch_number,
+                "expiry_date": item.expiry_date,
+                "product": pos_product_row(product),
+            })
+
+        product = (
+            Product.objects.filter(
+                Q(barcode=code) | Q(sku=code) | Q(slug=code)
+            )
+            .filter(is_available=True, allow_sales=True)
+            .distinct()
+            .first()
+        )
+        if not product:
+            raise ValidationError(
+                {"code": "No available product or active individual item matches this code."}
+            )
+        return Response({
+            "type": "product",
+            "identifier": f"KALITUSI:PRODUCT:{product.slug}",
+            "status": "registered",
+            "product": pos_product_row(product),
+        })
+
+
+def pos_product_row(product):
+    category = getattr(product.category, "name", "")
+    stock_quantity = None
+    linked_items = product.purchasing_items.all()
+    if linked_items.exists():
+        stock_quantity = sum(
+            (item.quantity_on_hand for item in linked_items),
+            Decimal("0"),
+        )
+    return {
+        "id": product.pk,
+        "slug": product.slug,
+        "name": product.name,
+        "category_id": product.category_id,
+        "category_name": category,
+        "categories": [],
+        "price_ugx": product.price_ugx,
+        "image_url": product.image_url,
+        "sku": product.sku,
+        "barcode": product.barcode,
+        "description": product.description,
+        "unit_of_measure": product.unit_of_measure,
+        "stock_quantity": (
+            float(stock_quantity)
+            if stock_quantity is not None
+            else None
+        ),
+        "stock_quantity": float(stock_quantity) if stock_quantity is not None else None,
+        "description": product.description,
+        "unit_of_measure": product.unit_of_measure,
+    }
+
+
 class StaffPOSCatalog(StaffApiMixin, APIView):
     def get(self, request):
         cache_key = product_catalog_cache_key(request, "staff-pos-catalog")
@@ -108,6 +218,12 @@ class StaffPOSCatalog(StaffApiMixin, APIView):
         for product in products:
             categories = list(product.categories.all())
             primary_category = categories[0] if categories else product.category
+            linked_items = product.purchasing_items.all()
+            stock_quantity = (
+                sum((item.quantity_on_hand for item in linked_items), Decimal("0"))
+                if linked_items.exists()
+                else None
+            )
             product_rows.append(
                 {
                     "id": product.pk,
@@ -142,6 +258,49 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        idempotency_key = data.get("idempotency_key", "").strip()
+        if idempotency_key:
+            existing_payment = (
+                Payment.objects.select_related("order", "receipt")
+                .filter(idempotency_key=idempotency_key)
+                .first()
+            )
+            if existing_payment:
+                existing_order = (
+                    Order.objects.prefetch_related("items")
+                    .get(pk=existing_payment.order_id)
+                )
+                return Response(
+                    {
+                        "order": StaffOrderSerializer(existing_order).data,
+                        "payment": StaffPaymentReceiptSerializer(existing_payment).data,
+                        "email_available": bool(existing_order.email),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+        individual_codes = list(dict.fromkeys(data.get("individual_identifiers", [])))
+        individual_items = {}
+        for code in individual_codes:
+            item = (
+                LabelIdentifier.objects.select_for_update()
+                .select_related("product")
+                .filter(identifier=code)
+                .first()
+            )
+            if not item:
+                raise ValidationError(
+                    {"individual_identifiers": f"Unknown individual identifier: {code}"}
+                )
+            if item.status not in (
+                LabelIdentifier.Status.ACTIVATED,
+                LabelIdentifier.Status.ISSUED,
+            ):
+                raise ValidationError(
+                    {"individual_identifiers": f"{code} is {item.status} and cannot be sold."}
+                )
+            individual_items[item.identifier] = item
+
         requested = {}
         for line in data["items"]:
             product_id = line["product"].pk
@@ -162,6 +321,24 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
             raise ValidationError(
                 {"items": "A selected product is no longer available for sale."}
             )
+        for item in individual_items.values():
+            if item.product_id not in requested:
+                raise ValidationError(
+                    {
+                        "individual_identifiers":
+                        f"{item.identifier} belongs to a product not in this transaction."
+                    }
+                )
+            if requested[item.product_id] < sum(
+                1 for other in individual_items.values()
+                if other.product_id == item.product_id
+            ):
+                raise ValidationError(
+                    {
+                        "individual_identifiers":
+                        f"The quantity for {item.product.name} does not match its individual identifiers."
+                    }
+                )
 
         total_ugx = sum(
             products[product_id].price_ugx * quantity
@@ -209,6 +386,11 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
         )
 
         deduct_order_inventory_once(order, request.user, force_stage=True)
+        for item in individual_items.values():
+            item.status = LabelIdentifier.Status.SOLD
+            item.sold_at = timezone.now()
+            item.sold_order = order
+            item.save(update_fields=("status", "sold_at", "sold_order"))
 
         try:
             with transaction.atomic():
@@ -217,6 +399,7 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
                     amount_ugx=total_ugx,
                     method=data["payment_method"],
                     transaction_reference=transaction_reference,
+                    idempotency_key=idempotency_key or None,
                     status=Payment.Status.VERIFIED,
                     verified_by=request.user,
                 )
@@ -229,6 +412,17 @@ class StaffPOSCheckout(StaffApiMixin, APIView):
                 ) from error
             raise
         create_payment_receipt(payment)
+        cash_account = cash_finance_account_for_payment_method(payment.method)
+        record_cash_finance_transaction(
+            account=cash_account,
+            transaction_type=CashFinanceTransaction.TransactionType.RECEIPT,
+            idempotency_key=f"sale-payment:{payment.pk}",
+            transaction_date=timezone.localdate(payment.verified_at),
+            description=f"POS sale received for {order.number}",
+            amount=payment.amount_ugx,
+            actor=request.user,
+            related_party=order.guest_name,
+        )
         order.payment_status = Order.PaymentStatus.PAID
         order.save(update_fields=("payment_status", "updated_at"))
 

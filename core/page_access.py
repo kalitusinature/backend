@@ -41,6 +41,7 @@ PAGE_ACCESS_ROUTES = (
     ("/api/v1/staff/service-inquiries/", ("service-inquiries",)),
     ("/api/v1/staff/communications/", ("messages-calls",)),
     ("/api/v1/staff/products/", ("products",)),
+    ("/api/v1/staff/labels/", ("products", "pos")),
     ("/api/v1/staff/categories/", ("products",)),
     ("/api/v1/staff/lodges/", ("lodges",)),
     ("/api/v1/staff/lodge-blockouts/", ("lodges",)),

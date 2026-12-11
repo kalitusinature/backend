@@ -1,0 +1,83 @@
+from django.contrib.auth import get_user_model
+from django.urls import reverse
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APITestCase
+
+from .models import Category, LabelIdentifier, Product
+
+
+class BarcodeLabelSystemTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_superuser(
+            username="barcode-admin",
+            email="barcode@example.com",
+            password="test-password",
+        )
+        self.token = Token.objects.create(user=self.user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.token.key}")
+        self.category = Category.objects.create(name="Test Beverages")
+        self.product = Product.objects.create(
+            name="Test Water 500ml",
+            category=self.category,
+            price_ugx=1500,
+            sku="W500",
+            barcode="1234567890123",
+            track_stock=True,
+            is_available=True,
+            allow_sales=True,
+        )
+
+    def test_generate_activate_duplicate_and_reconcile_individual_labels(self):
+        response = self.client.post(
+            reverse("staff_api_label_batches"),
+            {
+                "product": self.product.pk,
+                "code_type": "individual_qr",
+                "quantity": 3,
+                "label_width_mm": "50",
+                "label_height_mm": "30",
+                "displayed_price_ugx": 1500,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        batch = response.json()
+        identifiers = batch["identifiers"]
+        self.assertEqual(len(identifiers), 3)
+
+        identifier = identifiers[0]["identifier"]
+        activation = self.client.post(
+            reverse("staff_api_label_item_action"),
+            {"identifier": identifier, "action": "activate"},
+            format="json",
+        )
+        self.assertEqual(activation.status_code, 200)
+        item = LabelIdentifier.objects.get(identifier=identifier)
+        self.assertEqual(item.status, "activated")
+
+        duplicate = self.client.post(
+            reverse("staff_api_label_item_action"),
+            {"identifier": identifier, "action": "activate"},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+        reconcile = self.client.post(
+            reverse("staff_api_label_reconcile", args=[batch["id"]]),
+            {"action": "damaged", "quantity": 2, "reason": "Damaged in transit"},
+            format="json",
+        )
+        self.assertEqual(reconcile.status_code, 200)
+        self.assertEqual(reconcile.json()["quantity_damaged"], 2)
+
+    def test_resolve_pos_barcode_to_current_product(self):
+        response = self.client.post(
+            reverse("staff_api_pos_resolve"),
+            {"code": "1234567890123"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["type"], "product")
+        self.assertEqual(data["product"]["name"], "Test Water 500ml")
+        self.assertEqual(data["product"]["price_ugx"], 1500)
