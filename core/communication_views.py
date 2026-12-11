@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.authentication import TokenAuthentication
@@ -257,6 +258,68 @@ class StaffCommunicationConversations(StaffCommunicationAPIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class StaffCommunicationAdminConversations(StaffCommunicationAPIView):
+    def get(self, request):
+        if not request.user.is_superuser:
+            raise PermissionDenied("Only a superuser can manage staff conversations.")
+        participants = StaffConversationParticipant.objects.select_related(
+            "user",
+            "user__finance_employee",
+            "user__finance_employee__department",
+            "user__finance_employee__position",
+            "user__communication_presence",
+        )
+        conversations = (
+            StaffConversation.objects.annotate(message_count=Count("messages"))
+            .filter(message_count__gt=0)
+            .prefetch_related(Prefetch("participants", queryset=participants))
+            .order_by("-updated_at", "-id")
+        )
+        now = timezone.now()
+        return Response([
+            {
+                "id": str(conversation.pk),
+                "participants": [
+                    user_display_payload(participant.user, now=now)
+                    for participant in conversation.participants.all()
+                ],
+                "message_count": conversation.message_count,
+                "updated_at": conversation.updated_at.isoformat(),
+            }
+            for conversation in conversations
+        ])
+
+
+class StaffCommunicationAdminConversationDetail(StaffCommunicationAPIView):
+    @transaction.atomic
+    def delete(self, request, conversation_id):
+        if not request.user.is_superuser:
+            raise PermissionDenied("Only a superuser can delete staff conversations.")
+        conversation = (
+            StaffConversation.objects.select_for_update()
+            .filter(pk=conversation_id)
+            .first()
+        )
+        if not conversation:
+            raise NotFound("Conversation not found.")
+
+        participant_ids = list(
+            conversation.participants.values_list("user_id", flat=True)
+        )
+        conversation.messages.all().delete()
+        conversation.participants.all().delete()
+        if not conversation.calls.exists():
+            conversation.delete()
+
+        event = {
+            "type": "conversation.deleted",
+            "conversation_id": str(conversation_id),
+        }
+        for participant_id in participant_ids:
+            publish_user_event(participant_id, event)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class StaffCommunicationMessages(StaffCommunicationAPIView):

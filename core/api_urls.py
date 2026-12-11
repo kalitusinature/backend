@@ -18,6 +18,8 @@ from .customer_auth_api_views import (
     StaffLoginHandoffExchange,
 )
 from .communication_views import (
+    StaffCommunicationAdminConversationDetail,
+    StaffCommunicationAdminConversations,
     StaffCommunicationConversations,
     StaffCommunicationDirectory,
     StaffCommunicationMessages,
@@ -192,6 +194,16 @@ urlpatterns = [
         "staff/communications/conversations/",
         StaffCommunicationConversations.as_view(),
         name="staff_communication_conversations",
+    ),
+    path(
+        "staff/communications/admin/conversations/",
+        StaffCommunicationAdminConversations.as_view(),
+        name="staff_communication_admin_conversations",
+    ),
+    path(
+        "staff/communications/admin/conversations/<uuid:conversation_id>/",
+        StaffCommunicationAdminConversationDetail.as_view(),
+        name="staff_communication_admin_conversation_detail",
     ),
     path(
         "staff/communications/conversations/<uuid:conversation_id>/messages/",

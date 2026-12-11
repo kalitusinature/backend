@@ -9,9 +9,12 @@ from rest_framework.test import APIClient
 from purchasing.models import FinanceEmployee
 
 from .models import (
+    StaffCommunicationCall,
     StaffCommunicationPresence,
     StaffCommunicationSettings,
+    StaffConversation,
     StaffConversationMessage,
+    StaffConversationParticipant,
 )
 
 
@@ -199,6 +202,94 @@ class StaffCommunicationApiTests(TestCase):
         )
         self.assertEqual(presence.status_code, 200, presence.data)
         self.assertEqual(presence.data["status"], StaffCommunicationPresence.Status.BUSY)
+
+    def test_only_superusers_can_delete_a_conversation_and_its_messages(self):
+        conversation_response = self.alice_client.post(
+            f"{COMMUNICATIONS_URL}conversations/",
+            {"user_id": self.bob.pk},
+            format="json",
+        )
+        conversation_id = conversation_response.data["id"]
+        self.alice_client.post(
+            f"{COMMUNICATIONS_URL}conversations/{conversation_id}/messages/",
+            {"content": "Remove this conversation."},
+            format="json",
+        )
+
+        denied = self.alice_client.delete(
+            f"{COMMUNICATIONS_URL}admin/conversations/{conversation_id}/"
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(StaffConversationMessage.objects.count(), 1)
+
+        administrator = User.objects.create_superuser(
+            username="communication-delete-admin",
+            email="communication-delete-admin@example.test",
+            password="admin-password",
+        )
+        admin_client = authenticated_client(administrator)
+        listed = admin_client.get(
+            f"{COMMUNICATIONS_URL}admin/conversations/"
+        )
+        self.assertEqual(listed.status_code, 200, listed.data)
+        self.assertEqual(listed.data[0]["id"], conversation_id)
+        self.assertEqual(listed.data[0]["message_count"], 1)
+        self.assertEqual(
+            {person["id"] for person in listed.data[0]["participants"]},
+            {self.alice.pk, self.bob.pk},
+        )
+
+        deleted = admin_client.delete(
+            f"{COMMUNICATIONS_URL}admin/conversations/{conversation_id}/"
+        )
+        self.assertEqual(deleted.status_code, 204)
+        self.assertFalse(StaffConversationMessage.objects.exists())
+        self.assertFalse(StaffConversationParticipant.objects.filter(
+            conversation_id=conversation_id,
+        ).exists())
+        self.assertFalse(StaffConversation.objects.filter(pk=conversation_id).exists())
+        self.assertEqual(self.alice_client.get(
+            f"{COMMUNICATIONS_URL}conversations/"
+        ).data, [])
+        self.assertEqual(self.bob_client.get(
+            f"{COMMUNICATIONS_URL}conversations/"
+        ).data, [])
+
+    def test_deleting_a_chat_preserves_associated_call_history(self):
+        conversation_response = self.alice_client.post(
+            f"{COMMUNICATIONS_URL}conversations/",
+            {"user_id": self.bob.pk},
+            format="json",
+        )
+        conversation_id = conversation_response.data["id"]
+        self.alice_client.post(
+            f"{COMMUNICATIONS_URL}conversations/{conversation_id}/messages/",
+            {"content": "This chat has call history."},
+            format="json",
+        )
+        call = StaffCommunicationCall.objects.create(
+            caller=self.alice,
+            recipient=self.bob,
+            conversation_id=conversation_id,
+            room_name="historical-call-room",
+        )
+        administrator = User.objects.create_superuser(
+            username="communication-call-delete-admin",
+            email="communication-call-delete-admin@example.test",
+            password="admin-password",
+        )
+
+        deleted = authenticated_client(administrator).delete(
+            f"{COMMUNICATIONS_URL}admin/conversations/{conversation_id}/"
+        )
+
+        self.assertEqual(deleted.status_code, 204)
+        self.assertTrue(StaffConversation.objects.filter(pk=conversation_id).exists())
+        self.assertTrue(StaffCommunicationCall.objects.filter(pk=call.pk).exists())
+        self.assertFalse(StaffConversationMessage.objects.exists())
+        self.assertFalse(StaffConversationParticipant.objects.filter(
+            conversation_id=conversation_id,
+        ).exists())
 
     def test_voice_call_routes_are_removed(self):
         routes = (
