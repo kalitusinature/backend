@@ -7,6 +7,8 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from .models import (
+    CashFinanceAccount,
+    CashFinanceTransaction,
     FinanceAccount,
     GoodsReceipt,
     GoodsReceiptLine,
@@ -65,6 +67,117 @@ def purchasing_settings():
         raise ValidationError(
             {"detail": "Purchasing finance accounts have not been configured."}
         ) from error
+
+
+def cash_finance_account_for_payment_method(method, finance_account_id=None):
+    kind_by_method = {
+        "cash": CashFinanceAccount.AccountKind.CASH,
+        "card_at_counter": CashFinanceAccount.AccountKind.BANK,
+        "bank_transfer": CashFinanceAccount.AccountKind.BANK,
+        "mobile_money": CashFinanceAccount.AccountKind.MOBILE_MONEY,
+        "mtn_mobile_money": CashFinanceAccount.AccountKind.MOBILE_MONEY,
+        "airtel_money": CashFinanceAccount.AccountKind.MOBILE_MONEY,
+        "card": CashFinanceAccount.AccountKind.BANK,
+        "other": CashFinanceAccount.AccountKind.OTHER,
+    }
+    kind = kind_by_method.get(method)
+    if not kind:
+        raise ValidationError(
+            {"method": "This payment method has no financial account mapping."}
+        )
+    if method == "other" and finance_account_id is not None:
+        kind = None
+
+    if finance_account_id is None and kind in (
+        CashFinanceAccount.AccountKind.CASH,
+        CashFinanceAccount.AccountKind.BANK,
+    ):
+        settings = purchasing_settings()
+        finance_account_id = (
+            settings.cash_account_id
+            if kind == CashFinanceAccount.AccountKind.CASH
+            else settings.bank_account_id
+        )
+
+    accounts = CashFinanceAccount.objects.filter(
+        is_active=True,
+        finance_account__is_active=True,
+    ).select_related("finance_account")
+    if kind is not None:
+        accounts = accounts.filter(kind=kind)
+    if finance_account_id is not None:
+        accounts = accounts.filter(finance_account_id=finance_account_id)
+
+    matching_accounts = list(accounts)
+    if not matching_accounts:
+        account_kind = (
+            CashFinanceAccount.AccountKind(kind).label.lower()
+            if kind is not None
+            else "selected financial"
+        )
+        raise ValidationError(
+            {
+                "cash_account": (
+                    "Configure an active "
+                    f"{account_kind} account "
+                    "before recording this payment."
+                )
+            }
+        )
+    if len(matching_accounts) > 1:
+        raise ValidationError(
+            {
+                "cash_account": (
+                    "More than one active account matches this payment method. "
+                    "Configure a single matching account to avoid misrouting payments."
+                )
+            }
+        )
+    return matching_accounts[0]
+
+
+def record_cash_finance_transaction(
+    *,
+    account,
+    transaction_type,
+    idempotency_key,
+    transaction_date,
+    description,
+    amount,
+    actor,
+    related_party="",
+    department=None,
+    journal_entry=None,
+):
+    existing = CashFinanceTransaction.objects.filter(
+        idempotency_key=idempotency_key
+    ).first()
+    if existing:
+        return existing
+    if amount <= 0:
+        raise ValidationError(
+            {"amount_ugx": "The transaction amount must be greater than zero."}
+        )
+
+    incoming_types = {
+        CashFinanceTransaction.TransactionType.RECEIPT,
+        CashFinanceTransaction.TransactionType.DEPOSIT,
+        CashFinanceTransaction.TransactionType.TRANSFER_IN,
+    }
+    net = amount if transaction_type in incoming_types else -amount
+    return CashFinanceTransaction.objects.create(
+        account=account,
+        transaction_type=transaction_type,
+        idempotency_key=idempotency_key,
+        transaction_date=transaction_date,
+        description=description[:240],
+        amount_ugx=amount,
+        net_ugx=net,
+        department=department,
+        related_party=related_party[:160],
+        created_by=actor,
+        journal_entry=journal_entry,
+    )
 
 
 def get_main_inventory_location():
@@ -871,7 +984,7 @@ def post_supplier_payment(payment_id, actor):
                 {"detail": f"Payment exceeds the balance on invoice {invoice.supplier_invoice_number}."}
             )
 
-    create_journal_entry(
+    entry = create_journal_entry(
         source_type=JournalEntry.SourceType.SUPPLIER_PAYMENT,
         source_id=payment.pk,
         entry_date=payment.payment_date,
@@ -881,6 +994,21 @@ def post_supplier_payment(payment_id, actor):
             (payable, payment.amount_ugx, ZERO, "Reduce accounts payable"),
             (payment.payment_account, ZERO, payment.amount_ugx, "Cash or bank payment"),
         ],
+    )
+    cash_account = cash_finance_account_for_payment_method(
+        payment.method,
+        finance_account_id=payment.payment_account_id,
+    )
+    record_cash_finance_transaction(
+        account=cash_account,
+        transaction_type=CashFinanceTransaction.TransactionType.PAYMENT,
+        idempotency_key=f"supplier-payment:{payment.pk}",
+        transaction_date=payment.payment_date,
+        description=f"Supplier payment {payment.number}",
+        amount=payment.amount_ugx,
+        actor=actor,
+        related_party=payment.supplier.name,
+        journal_entry=entry,
     )
     audit(actor, "supplier_payment", payment.pk, "recorded")
     return payment
@@ -900,7 +1028,7 @@ def reverse_supplier_payment(payment_id, actor, reason):
         raise ValidationError({"detail": "No posted accounting entry exists for this payment."}) from error
 
     settings = purchasing_settings()
-    create_journal_entry(
+    reversal_entry = create_journal_entry(
         source_type=JournalEntry.SourceType.PAYMENT_REVERSAL,
         source_id=payment.pk,
         entry_date=timezone.localdate(),
@@ -912,6 +1040,21 @@ def reverse_supplier_payment(payment_id, actor, reason):
             (settings.payable_account, ZERO, payment.amount_ugx, "Restore accounts payable"),
         ],
     )
+    original_cash_transaction = CashFinanceTransaction.objects.filter(
+        idempotency_key=f"supplier-payment:{payment.pk}"
+    ).first()
+    if original_cash_transaction:
+        record_cash_finance_transaction(
+            account=original_cash_transaction.account,
+            transaction_type=CashFinanceTransaction.TransactionType.RECEIPT,
+            idempotency_key=f"supplier-payment-reversal:{payment.pk}",
+            transaction_date=timezone.localdate(),
+            description=f"Reversal of supplier payment {payment.number}",
+            amount=payment.amount_ugx,
+            actor=actor,
+            related_party=payment.supplier.name,
+            journal_entry=reversal_entry,
+        )
     payment.reversed_at = timezone.now()
     payment.reversed_by = actor
     payment.reversal_reason = reason

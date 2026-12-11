@@ -261,6 +261,16 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                 receipt = create_payment_receipt(payment)
 
                 paid_to_date = paid + payment.amount_ugx
+                from purchasing.models import CashFinanceTransaction
+                from purchasing.services import (
+                    cash_finance_account_for_payment_method,
+                    record_cash_finance_transaction,
+                )
+
+                cash_finance_account = cash_finance_account_for_payment_method(
+                    payment.method
+                )
+                payment_journal_entry = None
                 if order:
                     order.payment_status = (
                         Order.PaymentStatus.PAID
@@ -271,7 +281,9 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                     if order.order_type == Order.OrderType.FARM_SALE:
                         from .order_accounting import post_farm_sale_payment
 
-                        post_farm_sale_payment(payment, request.user)
+                        payment_journal_entry = post_farm_sale_payment(
+                            payment, request.user
+                        )
                     if order.order_type == Order.OrderType.EXTERNAL_BUSINESS:
                         from purchasing.services import (
                             create_journal_entry,
@@ -287,12 +299,7 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                                     )
                                 }
                             )
-                        cash_account = (
-                            settings_obj.cash_account
-                            if payment.method == Payment.Method.CASH
-                            else settings_obj.bank_account
-                        )
-                        create_journal_entry(
+                        payment_journal_entry = create_journal_entry(
                             source_type="external_order_payment",
                             source_id=str(payment.pk),
                             entry_date=timezone.localdate(),
@@ -300,7 +307,7 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                             actor=request.user,
                             entries=[
                                 (
-                                    cash_account,
+                                    cash_finance_account.finance_account,
                                     payment.amount_ugx,
                                     0,
                                     "External order payment received",
@@ -318,6 +325,19 @@ class StaffPaymentCreate(StaffApiMixin, APIView):
                         )
                         invoice.amount_paid_ugx = paid_to_date
                         invoice.save(update_fields=["amount_paid_ugx"])
+                record_cash_finance_transaction(
+                    account=cash_finance_account,
+                    transaction_type=CashFinanceTransaction.TransactionType.RECEIPT,
+                    idempotency_key=f"sale-payment:{payment.pk}",
+                    transaction_date=timezone.localdate(payment.verified_at),
+                    description=f"Payment received for {order.number if order else reservation.reference}",
+                    amount=payment.amount_ugx,
+                    actor=request.user,
+                    related_party=(
+                        order.guest_name if order else reservation.guest_name
+                    ),
+                    journal_entry=payment_journal_entry,
+                )
         except IntegrityError:
             if Payment.objects.filter(
                 transaction_reference__iexact=transaction_reference

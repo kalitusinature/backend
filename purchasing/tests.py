@@ -25,7 +25,9 @@ from core.models import (
     StaffRolePageGrant,
 )
 from .models import (
+    BusinessLiability,
     CashFinanceAccount,
+    CashFinanceTransaction,
     EmployeeAdvanceRepayment,
     EmployeeRequestDisbursement,
     EmployeeSelfServiceRequest,
@@ -447,6 +449,12 @@ class PurchasingApiTests(TestCase):
         )
         self.assertEqual(post_response.status_code, 200, post_response.data)
 
+        cash_finance_account = CashFinanceAccount.objects.create(
+            name="Supplier payment cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=self.cash_account,
+            opening_balance_ugx=Decimal("5000.00"),
+        )
         payment_response = self.client.post(
             "/api/v1/staff/purchasing/payments/",
             {
@@ -462,6 +470,7 @@ class PurchasingApiTests(TestCase):
         self.assertEqual(payment_response.status_code, 201, payment_response.data)
         payment_id = payment_response.data["id"]
         self.assertEqual(payment_response.data["amount_ugx"], "1000.00")
+        self.assertEqual(cash_finance_account.balance_ugx(), Decimal("4000.00"))
 
         reversal = self.client.post(
             f"/api/v1/staff/purchasing/payments/{payment_id}/reverse/",
@@ -469,6 +478,7 @@ class PurchasingApiTests(TestCase):
             format="json",
         )
         self.assertEqual(reversal.status_code, 200, reversal.data)
+        self.assertEqual(cash_finance_account.balance_ugx(), Decimal("5000.00"))
         invoice = SupplierInvoice.objects.get(pk=invoice_id)
         self.assertEqual(invoice.payment_allocations.count(), 1)
         filtered_invoices = self.client.get(
@@ -1497,6 +1507,10 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             is_staff=True,
         )
         self.user.groups.add(Group.objects.get(name="Purchasing Manager"))
+        StaffRolePageGrant.objects.get_or_create(
+            group=Group.objects.get(name="Purchasing Manager"),
+            page_id="finance",
+        )
         self.client = APIClient()
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.user).key}"
@@ -1564,6 +1578,12 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
     def test_manual_journal_transaction_is_balanced_and_reported(self):
         cash = FinanceAccount.objects.get(code="1000")
         expense = FinanceAccount.objects.get(code="5000")
+        cash_finance_account = CashFinanceAccount.objects.create(
+            name="Manual expense cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=cash,
+            opening_balance_ugx=Decimal("500000.00"),
+        )
         response = self.client.post(
             "/api/v1/staff/purchasing/finance/transactions/",
             {
@@ -1575,6 +1595,7 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
                 "payment_method": "cash",
                 "debit_account_id": expense.pk,
                 "credit_account_id": cash.pk,
+                "cash_account_id": cash_finance_account.pk,
             },
             format="json",
         )
@@ -1586,6 +1607,16 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
         )
         self.assertEqual(totals["debit"], Decimal("125000.00"))
         self.assertEqual(totals["credit"], Decimal("125000.00"))
+        self.assertEqual(
+            cash_finance_account.balance_ugx(),
+            Decimal("375000.00"),
+        )
+        self.assertEqual(
+            CashFinanceTransaction.objects.filter(
+                idempotency_key=f"manual-finance:{response.data['id']}"
+            ).count(),
+            1,
+        )
 
         repeated = self.client.post(
             "/api/v1/staff/purchasing/finance/transactions/",
@@ -1599,6 +1630,10 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             JournalEntry.objects.filter(reference=response.data["journal_reference"]).count(),
             1,
         )
+        self.assertEqual(
+            cash_finance_account.balance_ugx(),
+            Decimal("375000.00"),
+        )
 
         trial = self.client.get(
             "/api/v1/staff/purchasing/finance/reports/",
@@ -1609,6 +1644,37 @@ class FinanceAccountingWorkspaceApiTests(TestCase):
             Decimal(trial.data["total_debit"]),
             Decimal(trial.data["total_credit"]),
         )
+
+    def test_liability_payment_reduces_the_selected_cash_account(self):
+        cash_account = CashFinanceAccount.objects.create(
+            name="Liability payment cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=FinanceAccount.objects.get(code="1000"),
+            opening_balance_ugx=Decimal("50000.00"),
+        )
+        liability = BusinessLiability.objects.create(
+            kind=BusinessLiability.LiabilityKind.OTHER,
+            name="Equipment loan",
+            lender_or_payee="Equipment lender",
+            principal_ugx=Decimal("50000.00"),
+            liability_account=FinanceAccount.objects.get(code="2100"),
+            created_by=self.user,
+        )
+
+        response = self.client.post(
+            f"/api/v1/staff/purchasing/finance/liabilities/{liability.pk}/payments/",
+            {
+                "amount_ugx": "15000.00",
+                "principal_ugx": "15000.00",
+                "interest_ugx": "0.00",
+                "payment_date": date.today().isoformat(),
+                "cash_account_id": cash_account.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(cash_account.balance_ugx(), Decimal("35000.00"))
 
     def test_monthly_payroll_preview_uses_attendance_and_posts_auditable_snapshot(self):
         employee = FinanceEmployee.objects.create(

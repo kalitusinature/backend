@@ -72,7 +72,10 @@ from .models import (
     SupplierPayment,
 )
 from .permissions import ACCOUNTANT, MANAGER, PURCHASING_ROLES, PurchasingRolePermission
-from .services import create_journal_entry
+from .services import (
+    create_journal_entry,
+    record_cash_finance_transaction,
+)
 
 
 CENT = Decimal("0.01")
@@ -892,10 +895,54 @@ class FinanceManualTransactions(FinanceAPIView):
         )
         cash_account_id = request.data.get("cash_account_id")
         cash_account = (
-            CashFinanceAccount.objects.filter(pk=cash_account_id).first()
+            CashFinanceAccount.objects.select_related("finance_account").filter(
+                pk=cash_account_id,
+                is_active=True,
+                finance_account__is_active=True,
+            ).first()
             if cash_account_id
             else None
         )
+        if cash_account_id and not cash_account:
+            raise ValidationError(
+                {"cash_account_id": "Choose an active financial account."}
+            )
+        if not cash_account:
+            linked_cash_accounts = list(
+                CashFinanceAccount.objects.filter(
+                    finance_account_id__in=(debit_account.pk, credit_account.pk),
+                    is_active=True,
+                    finance_account__is_active=True,
+                )
+            )
+            if len(linked_cash_accounts) > 1:
+                raise ValidationError(
+                    {
+                        "cash_account_id": (
+                            "Choose which cash, bank or mobile-money account this "
+                            "transaction affects."
+                        )
+                    }
+                )
+            cash_account = (
+                linked_cash_accounts[0] if linked_cash_accounts else None
+            )
+        if cash_account and cash_account.finance_account_id not in (
+            debit_account.pk,
+            credit_account.pk,
+        ):
+            raise ValidationError(
+                {
+                    "cash_account_id": (
+                        "The selected cash, bank or mobile-money account must match "
+                        "either the debit or credit account."
+                    )
+                }
+            )
+        if cash_account and debit_account.pk == credit_account.pk:
+            raise ValidationError(
+                {"cash_account_id": "Choose different debit and credit accounts."}
+            )
         row = ManualFinanceTransaction.objects.create(
             idempotency_key=idempotency_key,
             transaction_date=entry_date,
@@ -934,6 +981,24 @@ class FinanceManualTransactions(FinanceAPIView):
                 "posted_at",
             )
         )
+        if cash_account:
+            cash_increased = debit_account.pk == cash_account.finance_account_id
+            record_cash_finance_transaction(
+                account=cash_account,
+                transaction_type=(
+                    CashFinanceTransaction.TransactionType.RECEIPT
+                    if cash_increased
+                    else CashFinanceTransaction.TransactionType.PAYMENT
+                ),
+                idempotency_key=f"manual-finance:{row.pk}",
+                transaction_date=entry_date,
+                description=description,
+                amount=amount,
+                actor=request.user,
+                related_party=row.related_party,
+                department=department,
+                journal_entry=entry,
+            )
         return Response(
             {
                 "id": row.pk,
@@ -2230,6 +2295,17 @@ class FinanceLiabilityPayment(FinanceAPIView):
             cash_account=cash_account,
             journal_entry=entry,
             created_by=request.user,
+        )
+        record_cash_finance_transaction(
+            account=cash_account,
+            transaction_type=CashFinanceTransaction.TransactionType.PAYMENT,
+            idempotency_key=f"liability-payment:{row.pk}",
+            transaction_date=payment_date,
+            description=f"Payment for liability {liability.reference}",
+            amount=amount,
+            actor=request.user,
+            related_party=liability.lender_or_payee,
+            journal_entry=entry,
         )
         return Response(
             {

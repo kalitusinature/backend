@@ -1,6 +1,7 @@
 import base64
 import json
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
@@ -69,6 +70,8 @@ from .payment_receipts import create_payment_receipt
 from .push_notifications import notify_new_order, notify_new_reservation
 from .review_tokens import lodge_review_token, product_review_token
 from purchasing.models import (
+    CashFinanceAccount,
+    CashFinanceTransaction,
     FinanceEmployee,
     FinanceAccount,
     InventoryLocation,
@@ -1554,6 +1557,23 @@ class PaymentReceiptApiTests(TestCase):
             adults=2,
             children=1,
         )
+        finance_settings = PurchasingSettings.objects.get(pk=1)
+        self.cash_finance_account = CashFinanceAccount.objects.create(
+            name="Payment receipt cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=finance_settings.cash_account,
+            opening_balance_ugx=Decimal("1000.00"),
+        )
+        self.mobile_finance_account = CashFinanceAccount.objects.create(
+            name="Payment receipt mobile",
+            kind=CashFinanceAccount.AccountKind.MOBILE_MONEY,
+            finance_account=finance_settings.bank_account,
+        )
+        self.bank_finance_account = CashFinanceAccount.objects.create(
+            name="Payment receipt bank",
+            kind=CashFinanceAccount.AccountKind.BANK,
+            finance_account=finance_settings.bank_account,
+        )
 
     def _record_payment(self, **overrides):
         data = {
@@ -1604,6 +1624,43 @@ class PaymentReceiptApiTests(TestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.payment_status, Order.PaymentStatus.PAID)
         self.assertEqual(PaymentReceipt.objects.filter(payment__order=self.order).count(), 2)
+        self.assertEqual(
+            self.cash_finance_account.balance_ugx(),
+            Decimal("21000.00"),
+        )
+        self.assertEqual(
+            CashFinanceTransaction.objects.filter(
+                idempotency_key__startswith="sale-payment:"
+            ).count(),
+            2,
+        )
+
+    def test_verified_payment_routes_to_matching_mobile_money_account(self):
+        response = self._record_payment(
+            amount_ugx=2000,
+            method=Payment.Method.MOBILE_MONEY,
+            transaction_reference="MOBILE-RECEIPT-1",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.mobile_finance_account.balance_ugx(), Decimal("2000.00"))
+        payment = Payment.objects.get(transaction_reference="MOBILE-RECEIPT-1")
+        self.assertEqual(
+            CashFinanceTransaction.objects.get(
+                idempotency_key=f"sale-payment:{payment.pk}"
+            ).account_id,
+            self.mobile_finance_account.pk,
+        )
+
+    def test_card_payment_routes_to_the_bank_account(self):
+        response = self._record_payment(
+            amount_ugx=3000,
+            method=Payment.Method.CARD_AT_COUNTER,
+            transaction_reference="CARD-RECEIPT-1",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.bank_finance_account.balance_ugx(), Decimal("3000.00"))
 
     def test_final_order_payment_sends_separate_clickable_review_email(self):
         self.order.status = Order.Status.COMPLETED
@@ -1654,6 +1711,12 @@ class PaymentReceiptApiTests(TestCase):
         self.assertIn("transaction_reference", duplicate.data)
         self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(PaymentReceipt.objects.count(), 1)
+        self.assertEqual(
+            CashFinanceTransaction.objects.filter(
+                idempotency_key__startswith="sale-payment:"
+            ).count(),
+            1,
+        )
 
     def test_overpayment_and_unpriced_reservation_cannot_create_receipts(self):
         order_overpayment = self._record_payment(amount_ugx=20001)
@@ -2769,6 +2832,12 @@ class StaffApiTests(TestCase):
 
     def test_farm_sale_posts_revenue_at_fulfillment_and_payments_clear_receivable(self):
         receivable, revenue = self._configure_farm_ledger_accounts()
+        cash_finance_account = PurchasingSettings.objects.get(pk=1).cash_account
+        CashFinanceAccount.objects.create(
+            name="Farm sales cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=cash_finance_account,
+        )
         order = Order.objects.create(
             guest_name="Farm Customer",
             email="farm.customer@example.com",
@@ -4025,6 +4094,37 @@ class StaffApiTests(TestCase):
         self.assertEqual(cached_response.status_code, 200)
         self.assertEqual(cached_response.data, first_response.data)
 
+    def test_pos_checkout_updates_the_matching_cash_account(self):
+        cash_account = CashFinanceAccount.objects.create(
+            name="POS cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=PurchasingSettings.objects.get(pk=1).cash_account,
+        )
+        self.login_as_staff()
+
+        response = self.client.post(
+            "/api/v1/staff/pos/checkout/",
+            {
+                "payment_method": Payment.Method.CASH,
+                "items": [{"product": self.product.slug, "quantity": 2}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(
+            cash_account.balance_ugx(),
+            Decimal(str(self.product.price_ugx * 2)),
+        )
+        payment = Payment.objects.get(pk=response.data["payment"]["id"])
+        self.assertTrue(
+            CashFinanceTransaction.objects.filter(
+                account=cash_account,
+                idempotency_key=f"sale-payment:{payment.pk}",
+                net_ugx=Decimal(str(payment.amount_ugx)),
+            ).exists()
+        )
+
     def test_staff_can_upload_product_image_for_public_menu(self):
         self.login_as_staff()
         with (
@@ -4727,6 +4827,30 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(listed.data["results"][0]["number"], created.data["number"])
         self.assertEqual(
             listed.data["results"][0]["company_name"], "Green Valley Produce Ltd"
+        )
+
+    def test_paid_sales_receipt_increases_the_matching_cash_account(self):
+        cash_account = CashFinanceAccount.objects.create(
+            name="Invoice receipt cash",
+            kind=CashFinanceAccount.AccountKind.CASH,
+            finance_account=PurchasingSettings.objects.get(pk=1).cash_account,
+        )
+        self.login_as_staff()
+
+        created = self.client.post(
+            "/api/v1/staff/invoices/menu/",
+            self.payload(document_type="receipt", amount_paid_ugx=40000),
+            format="json",
+        )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(cash_account.balance_ugx(), Decimal("40000.00"))
+        self.assertTrue(
+            CashFinanceTransaction.objects.filter(
+                account=cash_account,
+                idempotency_key=f"sales-document:{created.data['id']}",
+                net_ugx=Decimal("40000.00"),
+            ).exists()
         )
 
     def test_empty_invoice_is_saved_as_zero_value_and_receipts_still_need_items(self):

@@ -979,6 +979,26 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                 for item in items
             ]
         )
+        if document.amount_paid_ugx:
+            from purchasing.models import CashFinanceTransaction
+            from purchasing.services import (
+                cash_finance_account_for_payment_method,
+                record_cash_finance_transaction,
+            )
+
+            cash_account = cash_finance_account_for_payment_method(
+                document.payment_method
+            )
+            record_cash_finance_transaction(
+                account=cash_account,
+                transaction_type=CashFinanceTransaction.TransactionType.RECEIPT,
+                idempotency_key=f"sales-document:{document.pk}",
+                transaction_date=document.document_date,
+                description=f"Receipt recorded for sales document {document.pk}",
+                amount=document.amount_paid_ugx,
+                actor=self.context["request"].user,
+                related_party=document.customer_name,
+            )
         return document
 
 

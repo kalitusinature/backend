@@ -54,18 +54,20 @@ def post_farm_sale_payment(payment, actor):
         return None
 
     from purchasing.models import JournalEntry
-    from purchasing.services import create_journal_entry, purchasing_settings
+    from purchasing.services import (
+        cash_finance_account_for_payment_method,
+        create_journal_entry,
+        purchasing_settings,
+    )
 
     settings = purchasing_settings()
     if not settings.accounts_receivable_account_id:
         raise ValidationError(
             {"accounting": "Configure an accounts receivable account before recording farm payments."}
         )
-    cash_account = (
-        settings.cash_account
-        if payment.method == Payment.Method.CASH
-        else settings.bank_account
-    )
+    cash_account = cash_finance_account_for_payment_method(
+        payment.method
+    ).finance_account
     return create_journal_entry(
         source_type=JournalEntry.SourceType.FARM_SALE_PAYMENT,
         source_id=payment.pk,
