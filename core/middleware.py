@@ -18,7 +18,7 @@ class SystemTimezoneMiddleware:
     def __call__(self, request):
         try:
             time_zone = cache.get("system_settings.time_zone")
-        except RedisError:
+        except (RedisError, ValueError):
             logger.exception(
                 "Could not read the system time zone from the cache; "
                 "using the configured default."
@@ -34,7 +34,7 @@ class SystemTimezoneMiddleware:
                 )
                 try:
                     cache.set("system_settings.time_zone", time_zone, 300)
-                except RedisError:
+                except (RedisError, ValueError):
                     logger.exception(
                         "Could not cache the system time zone; "
                         "continuing with the resolved time zone."

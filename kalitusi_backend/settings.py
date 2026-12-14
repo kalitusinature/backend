@@ -1,4 +1,5 @@
 import os
+import warnings
 from pathlib import Path
 
 import dj_database_url
@@ -133,21 +134,33 @@ if DEBUG:
             CORS_ALLOWED_ORIGINS.append(origin)
 
 REDIS_URL = os.environ.get("REDIS_URL", "").strip()
-if REDIS_URL:
+REDIS_SCHEMES = ("redis://", "rediss://", "unix://")
+REDIS_URL_IS_VALID = REDIS_URL.startswith(REDIS_SCHEMES)
+
+if REDIS_URL and not REDIS_URL_IS_VALID:
+    warnings.warn(
+        "REDIS_URL must use redis://, rediss://, or unix://. "
+        "Using in-process fallbacks because the configured Redis URL is invalid.",
+        RuntimeWarning,
+    )
+
+if REDIS_URL_IS_VALID:
     CHANNEL_LAYERS = {
         "default": {
             "BACKEND": "channels_redis.core.RedisChannelLayer",
             "CONFIG": {"hosts": [REDIS_URL]},
         }
     }
-elif DEBUG:
+elif DEBUG or REDIS_URL:
+    # Invalid production Redis configuration must not prevent the API from starting.
+    # Use in-process fallbacks until the deployment environment is corrected.
     CHANNEL_LAYERS = {
         "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
     }
 else:
     raise ImproperlyConfigured("REDIS_URL must be set when DEBUG is false.")
 
-if DEBUG:
+if DEBUG or (REDIS_URL and not REDIS_URL_IS_VALID):
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",

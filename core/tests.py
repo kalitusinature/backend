@@ -130,6 +130,19 @@ class SystemTimezoneMiddlewareTests(SimpleTestCase):
         get_cache.assert_called_once_with("system_settings.time_zone")
         filter_config.assert_not_called()
 
+    @patch("core.middleware.cache.get", side_effect=ValueError("invalid Redis URL"))
+    @patch("core.middleware.ResortConfiguration.objects.filter")
+    def test_invalid_cache_configuration_uses_default_timezone(
+        self,
+        filter_config,
+        get_cache,
+    ):
+        response = self.middleware(self.request)
+
+        self.assertEqual(response.status_code, 200)
+        get_cache.assert_called_once_with("system_settings.time_zone")
+        filter_config.assert_not_called()
+
     @patch("core.middleware.cache.set", side_effect=RedisError("cache unavailable"))
     @patch("core.middleware.cache.get", return_value=None)
     @patch("core.middleware.ResortConfiguration.objects.filter")
