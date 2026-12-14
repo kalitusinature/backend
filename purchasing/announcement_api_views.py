@@ -1,7 +1,7 @@
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -26,7 +26,7 @@ def _announcement_payload(row):
 
 
 class StaffAnnouncements(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):

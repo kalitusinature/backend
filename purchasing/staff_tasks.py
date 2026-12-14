@@ -5,7 +5,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -95,7 +95,7 @@ def _task_payload(task, user, can_manage, is_superuser):
 
 
 class StaffTasks(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
 
     def get(self, request):
@@ -230,7 +230,7 @@ class StaffTasks(APIView):
 
 
 class StaffTaskAction(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
 
     @transaction.atomic

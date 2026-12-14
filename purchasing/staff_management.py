@@ -10,7 +10,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
@@ -47,7 +47,7 @@ class StaffManagementPermission(BasePermission):
 
 
 class StaffManagementAPIView(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffManagementPermission,)
 
 

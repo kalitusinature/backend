@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.utils import timezone
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import BasePermission
@@ -76,7 +76,7 @@ class StaffExpensePermission(BasePermission):
 
 
 class StaffExpenseRequests(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffExpensePermission,)
     parser_classes = (JSONParser, FormParser, MultiPartParser)
 
@@ -173,7 +173,7 @@ class StaffExpenseRequests(APIView):
 
 
 class StaffExpenseRequestDecision(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffExpensePermission,)
 
     @transaction.atomic

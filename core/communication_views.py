@@ -3,12 +3,12 @@ from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.authentication import TokenAuthentication
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import StaffTokenAuthentication
 from .communication_services import (
     active_staff_user,
     communication_settings_payload,
@@ -48,7 +48,7 @@ class StaffCommunicationPermission(BasePermission):
 
 
 class StaffCommunicationAPIView(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffCommunicationPermission,)
 
     def require_member(self, user):

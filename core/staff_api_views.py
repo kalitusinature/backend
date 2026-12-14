@@ -18,7 +18,6 @@ from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from django.utils import timezone
 from rest_framework import generics, status
-from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -27,6 +26,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from .authentication import StaffTokenAuthentication, issue_staff_token
 from .models import (
     Category,
     CustomerReview,
@@ -144,7 +144,7 @@ class StaffSuperuserPermission(StaffApiPermission):
 
 
 class StaffApiMixin:
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffApiPermission,)
 
 
@@ -186,7 +186,7 @@ class StaffLogin(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
         profile, _ = StaffProfile.objects.get_or_create(user=user)
-        token, _ = Token.objects.get_or_create(user=user)
+        token = issue_staff_token(user)
         return Response(
             {
                 "token": token.key,

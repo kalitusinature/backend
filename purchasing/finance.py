@@ -20,7 +20,7 @@ from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -444,7 +444,7 @@ def period_for_date(date_value):
 
 
 class FinanceAPIView(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 

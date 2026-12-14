@@ -9,7 +9,7 @@ from django.db.models import Max, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
@@ -440,7 +440,7 @@ def _notify_leave_employee(row):
 
 
 class EmployeeSelfServiceOverview(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):
@@ -542,7 +542,7 @@ class EmployeeSelfServiceOverview(APIView):
 
 
 class EmployeeSelfServiceAttendance(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):
@@ -603,7 +603,7 @@ class EmployeeSelfServiceAttendance(APIView):
 
 
 class EmployeeSelfServiceSalary(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):
@@ -612,7 +612,7 @@ class EmployeeSelfServiceSalary(APIView):
 
 
 class EmployeeSelfServiceRequests(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):
@@ -722,7 +722,7 @@ class EmployeeSelfServiceRequests(APIView):
 
 
 class EmployeeSelfServiceLeaveRequests(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request):
@@ -780,7 +780,7 @@ class EmployeeSelfServiceLeaveRequests(APIView):
 
 
 class StaffLeaveRequests(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     def get(self, request):
@@ -856,7 +856,7 @@ class StaffLeaveRequests(APIView):
 
 
 class EmployeeSelfServiceRequestDetail(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (EmployeeSelfServicePermission,)
 
     def get(self, request, pk):
@@ -896,7 +896,7 @@ class EmployeeSelfServiceRequestDetail(APIView):
 
 
 class StaffEmployeeRequests(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     def get(self, request):
@@ -974,7 +974,7 @@ class StaffEmployeeRequests(APIView):
 
 
 class StaffEmployeeRequestDetail(StaffRequestManagementPermission, APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     def get(self, request, pk):
@@ -1051,7 +1051,7 @@ class StaffEmployeeRequestDetail(StaffRequestManagementPermission, APIView):
 
 
 class StaffEmployeeRequestReview(StaffRequestManagementPermission, APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     @transaction.atomic
@@ -1082,7 +1082,7 @@ class StaffEmployeeRequestReview(StaffRequestManagementPermission, APIView):
 
 
 class StaffEmployeeRequestDecision(StaffRequestManagementPermission, APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     @transaction.atomic
@@ -1207,7 +1207,7 @@ class StaffEmployeeRequestDecision(StaffRequestManagementPermission, APIView):
 
 
 class StaffEmployeeRequestDisbursement(StaffRequestManagementPermission, APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffRequestManagementPermission,)
 
     @transaction.atomic

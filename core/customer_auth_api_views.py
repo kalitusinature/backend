@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from .authentication import issue_staff_token
 from .customer_auth_serializers import (
     CustomerGoogleLoginSerializer,
     CustomerLoginSerializer,
@@ -345,7 +346,7 @@ class StaffLoginHandoffExchange(APIView):
         handoff.consumed_at = timezone.now()
         handoff.save(update_fields=["consumed_at"])
         profile, _ = StaffProfile.objects.get_or_create(user=handoff.user)
-        token, _ = Token.objects.get_or_create(user=handoff.user)
+        token = issue_staff_token(handoff.user)
         return Response(
             {
                 "token": token.key,

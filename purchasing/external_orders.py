@@ -15,7 +15,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from rest_framework import status
-from rest_framework.authentication import TokenAuthentication
+from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -406,7 +406,7 @@ def _calculate_invoice(order, actor):
 
 
 class ExternalOrderMenu(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 
@@ -443,7 +443,7 @@ class ExternalOrderMenu(APIView):
 
 
 class ExternalOrders(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 
@@ -700,7 +700,7 @@ class ExternalOrders(APIView):
 
 
 class ExternalOrderDetail(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 
@@ -710,7 +710,7 @@ class ExternalOrderDetail(APIView):
 
 
 class ExternalOrderAction(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 
@@ -900,7 +900,7 @@ class ExternalOrderAction(APIView):
 
 
 class ExternalOrderDeliveryCreate(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = (MANAGER, STOREKEEPER)
 
@@ -973,7 +973,7 @@ class ExternalOrderDeliveryCreate(APIView):
 
 
 class ExternalOrderDeliveryConfirm(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = (MANAGER, STOREKEEPER)
 
@@ -1020,7 +1020,7 @@ class ExternalOrderDeliveryConfirm(APIView):
 
 
 class ExternalOrderInvoiceDownload(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 
@@ -1130,7 +1130,7 @@ class ExternalOrderInvoiceDownload(APIView):
 
 
 class ExternalOrderReport(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (PurchasingRolePermission,)
     required_roles = PURCHASING_ROLES
 

@@ -1,10 +1,10 @@
 from django.utils import timezone
-from rest_framework.authentication import TokenAuthentication
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import StaffTokenAuthentication
 from .models import StaffNotification, StaffNotificationPreference, StaffProfile
 from .page_access import user_has_page_access
 
@@ -48,7 +48,7 @@ def _pagination(query_params):
 
 
 class StaffNotificationList(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffNotificationPermission,)
 
     def get(self, request):
@@ -106,7 +106,7 @@ class StaffNotificationList(APIView):
 
 
 class StaffNotificationMarkRead(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffNotificationPermission,)
 
     def post(self, request, pk):
@@ -124,7 +124,7 @@ class StaffNotificationMarkRead(APIView):
 
 
 class StaffNotificationMarkAllRead(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffNotificationPermission,)
 
     def post(self, request):
@@ -136,7 +136,7 @@ class StaffNotificationMarkAllRead(APIView):
 
 
 class StaffNotificationPreferences(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffNotificationPermission,)
 
     def get(self, request):
@@ -206,7 +206,7 @@ def request_user_can_review(user):
 
 
 class StaffNotificationActivity(APIView):
-    authentication_classes = (TokenAuthentication,)
+    authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffNotificationPermission,)
 
     def get(self, request):
