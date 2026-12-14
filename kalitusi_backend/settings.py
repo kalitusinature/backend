@@ -140,7 +140,7 @@ REDIS_SCHEMES = ("redis://", "rediss://", "unix://")
 REDIS_URL_IS_VALID = REDIS_URL.startswith(REDIS_SCHEMES)
 
 REDIS_READY = False
-if REDIS_READY:
+if REDIS_URL_IS_VALID:
     try:
         redis_client = Redis.from_url(
             REDIS_URL,
@@ -170,11 +170,16 @@ if REDIS_URL and not REDIS_URL_IS_VALID:
         RuntimeWarning,
     )
 
-if REDIS_URL_IS_VALID:
+if REDIS_READY:
     CHANNEL_LAYERS = {
         "default": {
             "BACKEND": "channels_redis.core.RedisChannelLayer",
-            "CONFIG": {"hosts": [REDIS_URL]},
+            "CONFIG": {
+                "hosts": [REDIS_URL],
+                "capacity": 1000,
+                "expiry": 60,
+                "group_expiry": 3600,
+            },
         }
     }
 elif DEBUG or REDIS_URL:

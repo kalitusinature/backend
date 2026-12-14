@@ -7,6 +7,7 @@ from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 PRODUCT_CATALOG_CACHE_TTL_SECONDS = 120
+PRODUCT_CATALOG_CACHE_VERSION_TTL_SECONDS = 3600
 PRODUCT_CATALOG_CACHE_VERSION_KEY = "staff-product-catalog:version"
 
 
@@ -43,6 +44,10 @@ def store_product_catalog_cache(key, value):
 
 def invalidate_product_catalog_cache():
     try:
-        cache.set(PRODUCT_CATALOG_CACHE_VERSION_KEY, uuid4().hex, timeout=None)
+        cache.set(
+            PRODUCT_CATALOG_CACHE_VERSION_KEY,
+            uuid4().hex,
+            timeout=PRODUCT_CATALOG_CACHE_VERSION_TTL_SECONDS,
+        )
     except Exception:
         logger.exception("Could not invalidate cached product catalog data.")
