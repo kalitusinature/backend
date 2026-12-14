@@ -6,6 +6,8 @@ import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 from corsheaders.defaults import default_headers
+from redis import Redis
+from redis.exceptions import RedisError
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -137,6 +139,30 @@ REDIS_URL = os.environ.get("REDIS_URL", "").strip()
 REDIS_SCHEMES = ("redis://", "rediss://", "unix://")
 REDIS_URL_IS_VALID = REDIS_URL.startswith(REDIS_SCHEMES)
 
+REDIS_READY = False
+if REDIS_READY:
+    try:
+        redis_client = Redis.from_url(
+            REDIS_URL,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        redis_client.ping()
+        probe_key = "kalitusi:startup:redis-probe"
+        redis_client.set(probe_key, "ok", ex=10)
+        redis_client.eval("return 1", 0)
+        redis_client.delete(probe_key)
+        REDIS_READY = True
+    except RedisError as error:
+        warnings.warn(
+            "Redis is reachable only partially or is missing required ACL "
+            f"permissions: {error}. Using in-process fallbacks.",
+            RuntimeWarning,
+        )
+    finally:
+        if "redis_client" in locals():
+            redis_client.close()
+
 if REDIS_URL and not REDIS_URL_IS_VALID:
     warnings.warn(
         "REDIS_URL must use redis://, rediss://, or unix://. "
@@ -160,7 +186,7 @@ elif DEBUG or REDIS_URL:
 else:
     raise ImproperlyConfigured("REDIS_URL must be set when DEBUG is false.")
 
-if DEBUG or (REDIS_URL and not REDIS_URL_IS_VALID):
+if DEBUG or not REDIS_READY:
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
