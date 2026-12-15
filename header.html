@@ -35,4 +35,110 @@
         </div>
     </nav>
     <t t-call="website.cj_customer_account"/>
+    <script>
+        (function(){
+            var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+            var storage;
+            function makeId(){
+                if(window.crypto&amp;&amp;window.crypto.randomUUID)return window.crypto.randomUUID();
+                return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(character){
+                    var random=Math.random()*16|0;
+                    return (character==='x'?random:(random&amp;3|8)).toString(16);
+                });
+            }
+            function storedId(key){
+                var value=storage.getItem(key);
+                if(!value){value=makeId();storage.setItem(key,value);}
+                return value;
+            }
+            function deviceType(){
+                var agent=navigator.userAgent.toLowerCase();
+                if(agent.indexOf('ipad')!==-1||agent.indexOf('tablet')!==-1)return 'tablet';
+                if(agent.indexOf('mobile')!==-1||agent.indexOf('iphone')!==-1||agent.indexOf('android')!==-1)return 'mobile';
+                return 'desktop';
+            }
+            function referrerHost(){
+                if(!document.referrer)return '';
+                try{
+                    var referrer=new URL(document.referrer);
+                    return referrer.origin===window.location.origin?'':referrer.hostname;
+                }catch(error){return '';}
+            }
+            var visitorId,sessionId;
+            try{
+                storage=window.sessionStorage;
+                visitorId=storedId('cjAnalyticsVisitorId');
+                sessionId=storedId('cjAnalyticsSessionId');
+            }catch(error){
+                if(window.console&amp;&amp;window.console.warn)window.console.warn('Website analytics could not initialize.',error);
+                return;
+            }
+            var device=deviceType();
+            var source=referrerHost();
+            function send(name,targetPath,targetHost){
+                var headers={'Content-Type':'application/json'};
+                try{
+                    var token=localStorage.getItem('cjCustomerToken');
+                    if(token)headers.Authorization='Token '+token;
+                }catch(error){}
+                fetch(apiBase+'/analytics/events/',{
+                    method:'POST',
+                    headers:headers,
+                    keepalive:true,
+                    body:JSON.stringify({
+                        visitor_id:visitorId,
+                        session_id:sessionId,
+                        event_name:name,
+                        page_path:(window.location.pathname||'/').slice(0,255),
+                        target_path:targetPath||'',
+                        target_host:targetHost||'',
+                        referrer_host:source,
+                        device_type:device
+                    })
+                }).catch(function(error){
+                    if(window.console&amp;&amp;window.console.warn)window.console.warn('Website analytics event could not be sent.',error);
+                });
+            }
+            var currentPath=window.location.pathname.toLowerCase();
+            send('page_view');
+            if(currentPath.indexOf('product')!==-1)send('product_view');
+            if(currentPath.indexOf('cottage')!==-1)send('cottage_view');
+            document.addEventListener('click',function(event){
+                var element=event.target;
+                if(!element||!element.closest)return;
+                var target=element.closest('a,button');
+                if(!target)return;
+                if(target.tagName.toLowerCase()==='a'){
+                    try{
+                        var url=new URL(target.href,window.location.href);
+                        if(url.origin===window.location.origin){
+                            send('navigation',url.pathname.slice(0,255));
+                        }else{
+                            send('outbound_click','',url.hostname);
+                        }
+                    }catch(error){send('click');}
+                }else{send('click');}
+            });
+            document.addEventListener('focusin',function(event){
+                var form=event.target&amp;&amp;event.target.closest?event.target.closest('form'):null;
+                if(!form||form.getAttribute('data-cj-analytics-started'))return;
+                form.setAttribute('data-cj-analytics-started','true');
+                send('form_start');
+            });
+            document.addEventListener('submit',function(event){
+                var form=event.target;
+                send('form_submit');
+                var fields=form&amp;&amp;form.querySelectorAll?form.querySelectorAll('input,button'): [];
+                var isSearch=false;
+                Array.prototype.forEach.call(fields,function(field){
+                    var name=(field.name||'').toLowerCase();
+                    if(field.type==='search'||name.indexOf('search')!==-1)isSearch=true;
+                });
+                if(isSearch)send('search');
+            });
+            window.setInterval(function(){
+                if(document.visibilityState==='visible')send('heartbeat');
+            },60000);
+        })();
+    </script>
 </t>

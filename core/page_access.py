@@ -3,6 +3,7 @@ from .models import StaffProfile, StaffRolePageGrant
 
 PAGE_ACCESS_OPTIONS = (
     {"id": "dashboard", "label": "Dashboard"},
+    {"id": "traffic", "label": "Customer Traffic"},
     {"id": "orders", "label": "Orders"},
     {"id": "pos", "label": "Point of Sale"},
     {"id": "chats", "label": "Customer chat"},
@@ -35,6 +36,7 @@ PAGE_ACCESS_ROUTES = (
     ("/api/v1/staff/data-management/", ("data",)),
     ("/api/v1/staff/pos/", ("pos",)),
     ("/api/v1/staff/dashboard/", ("dashboard",)),
+    ("/api/v1/staff/analytics/traffic/", ("traffic",)),
     ("/api/v1/staff/orders/", ("orders",)),
     ("/api/v1/staff/chats/", ("chats",)),
     ("/api/v1/staff/support-tickets/", ("support-tickets",)),

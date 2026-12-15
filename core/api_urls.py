@@ -121,6 +121,10 @@ from .review_api_views import (
     ReviewAccessView,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
+from .traffic_analytics_api_views import (
+    WebsiteAnalyticsCollect,
+    WebsiteTrafficDashboard,
+)
 from .outgoing_email_api_views import (
     StaffOutgoingEmailAttachmentDownload,
     StaffOutgoingEmailDetail,
@@ -134,6 +138,11 @@ from .outgoing_email_api_views import (
 )
 
 urlpatterns = [
+    path(
+        "analytics/events/",
+        WebsiteAnalyticsCollect.as_view(),
+        name="api_website_analytics_collect",
+    ),
     path("customer/auth/signup/", CustomerSignup.as_view(), name="customer_signup"),
     path(
         "customer/auth/google/config/",
@@ -182,6 +191,11 @@ urlpatterns = [
         "staff/data-management/",
         StaffTransactionDataManagement.as_view(),
         name="staff_api_data_management",
+    ),
+    path(
+        "staff/analytics/traffic/",
+        WebsiteTrafficDashboard.as_view(),
+        name="staff_website_traffic",
     ),
     path("staff/purchasing/", include("purchasing.api_urls")),
     path(

@@ -227,6 +227,7 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.ScopedRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
+        "website_analytics": "120/minute",
         "anon": "300/hour",
         "order_create": "30/hour",
         "order_track": "600/hour",

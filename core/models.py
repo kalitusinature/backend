@@ -1202,6 +1202,81 @@ class CustomerProfile(models.Model):
         return self.full_name
 
 
+class WebsiteAnalyticsSession(models.Model):
+    class DeviceType(models.TextChoices):
+        DESKTOP = "desktop", "Desktop"
+        MOBILE = "mobile", "Mobile"
+        TABLET = "tablet", "Tablet"
+        UNKNOWN = "unknown", "Unknown"
+
+    session_id = models.UUIDField(unique=True)
+    visitor_id = models.UUIDField(db_index=True)
+    customer = models.ForeignKey(
+        CustomerProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="website_analytics_sessions",
+    )
+    current_path = models.CharField(max_length=255, blank=True)
+    referrer_host = models.CharField(max_length=253, blank=True)
+    device_type = models.CharField(
+        max_length=12,
+        choices=DeviceType.choices,
+        default=DeviceType.UNKNOWN,
+    )
+    started_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-last_seen_at"]
+        indexes = [
+            models.Index(
+                fields=("last_seen_at", "device_type"),
+                name="web_analytics_active_idx",
+            ),
+        ]
+
+
+class WebsiteAnalyticsEvent(models.Model):
+    class EventName(models.TextChoices):
+        PAGE_VIEW = "page_view", "Page view"
+        HEARTBEAT = "heartbeat", "Active heartbeat"
+        CLICK = "click", "Click"
+        NAVIGATION = "navigation", "Navigation"
+        OUTBOUND_CLICK = "outbound_click", "Outbound click"
+        FORM_START = "form_start", "Form start"
+        FORM_SUBMIT = "form_submit", "Form submit"
+        SEARCH = "search", "Search"
+        PRODUCT_VIEW = "product_view", "Product page view"
+        COTTAGE_VIEW = "cottage_view", "Cottage page view"
+
+    session = models.ForeignKey(
+        WebsiteAnalyticsSession,
+        on_delete=models.CASCADE,
+        related_name="events",
+    )
+    event_name = models.CharField(max_length=24, choices=EventName.choices)
+    page_path = models.CharField(max_length=255)
+    target_path = models.CharField(max_length=255, blank=True)
+    target_host = models.CharField(max_length=253, blank=True)
+    referrer_host = models.CharField(max_length=253, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(
+                fields=("event_name", "created_at"),
+                name="web_analytics_event_idx",
+            ),
+            models.Index(
+                fields=("page_path", "created_at"),
+                name="web_analytics_page_idx",
+            ),
+        ]
+
+
 class StaffLoginHandoff(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
