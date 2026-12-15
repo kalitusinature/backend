@@ -1,5 +1,5 @@
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count
+from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import NotFound, ValidationError
@@ -8,9 +8,10 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import CustomerReview, Lodge, Product
+from .models import CustomerReview, Lodge, Order, Product
 from .review_serializers import (
     CustomerReviewSerializer,
+    PublicRecentReviewSerializer,
     ReviewAccessSubmitSerializer,
 )
 from .review_tokens import resolve_review_link
@@ -48,6 +49,29 @@ class LodgeReviewListCreate(PublicReviewListCreate):
     def get(self, request, slug):
         lodge = get_object_or_404(Lodge, slug=slug)
         return Response(self.serialize_reviews(lodge.reviews.all()))
+
+
+class RecentPublicReviews(APIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+
+    def get(self, request):
+        reviews = (
+            CustomerReview.objects.filter(
+                Q(lodge__isnull=False)
+                | Q(
+                    order__order_type__in=(
+                        Order.OrderType.DINE_IN,
+                        Order.OrderType.LODGE,
+                    )
+                )
+            )
+            .select_related("lodge", "product")
+            .order_by("-created_at", "-pk")[:6]
+        )
+        return Response(
+            {"reviews": PublicRecentReviewSerializer(reviews, many=True).data}
+        )
 
 
 class ReviewAccessView(PublicReviewListCreate):

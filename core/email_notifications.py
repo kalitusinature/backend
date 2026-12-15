@@ -28,8 +28,10 @@ from .models import (
 )
 from .review_tokens import (
     order_is_review_eligible,
+    order_review_is_during_active_stay,
     order_review_invitation_links,
     reservation_is_review_eligible,
+    reservation_food_review_invitation_links,
     reservation_review_invitation_links,
 )
 
@@ -664,6 +666,8 @@ def _send_review_invitation_email(
 
 
 def send_order_review_invitation_email(order: Order) -> bool | None:
+    if order_review_is_during_active_stay(order):
+        return None
     links = order_review_invitation_links(order)
     if not links:
         return None
@@ -692,22 +696,40 @@ def send_reservation_review_invitation_email(
     reservation: LodgeReservation,
 ) -> bool | None:
     links = reservation_review_invitation_links(reservation)
-    if not links:
-        return None
-    review_items = [
+    review_items = []
+    if links:
+        review_items.append(
+            {
+                "name": f"Cottage: {reservation.lodge.name}",
+                "url": links["url"],
+                "rating_urls": links["rating_urls"],
+            }
+        )
+    review_items.extend(
         {
-            "name": reservation.lodge.name,
-            "url": links["url"],
-            "rating_urls": links["rating_urls"],
+            "name": f"Food: {link['product_name']}",
+            "url": link["url"],
+            "rating_urls": link["rating_urls"],
         }
-    ]
+        for link in reservation_food_review_invitation_links(reservation)
+    )
+    if not review_items:
+        return None
+    food_purchases_included = len(review_items) > 1
     return _send_review_invitation_email(
-        subject=f"Rate your Kalitusi stay - {reservation.reference}",
+        subject=(
+            f"Rate your Kalitusi stay and food - {reservation.reference}"
+            if food_purchases_included
+            else f"Rate your Kalitusi stay - {reservation.reference}"
+        ),
         guest_name=reservation.guest_name,
         email=reservation.email,
         reference=f"reservation-review-{reservation.reference}",
         intro=(
-            f"Your checked-out stay {reservation.reference} is eligible "
+            f"Your checked-out stay {reservation.reference} and eligible food "
+            "purchases during the stay are ready for your review."
+            if food_purchases_included
+            else f"Your checked-out stay {reservation.reference} is eligible "
             "for a review."
         ),
         review_items=review_items,

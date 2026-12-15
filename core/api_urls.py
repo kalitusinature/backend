@@ -117,6 +117,7 @@ from .support_api_views import StaffSupportTicketList, SupportTicketCreate
 from .review_api_views import (
     LodgeReviewListCreate,
     ProductReviewListCreate,
+    RecentPublicReviews,
     ReviewAccessView,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
@@ -339,6 +340,7 @@ urlpatterns = [
         LodgeReviewListCreate.as_view(),
         name="api_lodge_reviews",
     ),
+    path("reviews/recent/", RecentPublicReviews.as_view(), name="api_recent_reviews"),
     path("reviews/access/", ReviewAccessView.as_view(), name="api_review_access"),
     path(
         "lodges/<slug:slug>/availability/",

@@ -108,6 +108,43 @@ def order_review_invitation_links(order):
     return links
 
 
+def order_review_is_during_active_stay(order):
+    if not order.email or order.order_type not in (
+        Order.OrderType.DINE_IN,
+        Order.OrderType.LODGE,
+    ):
+        return False
+    return LodgeReservation.objects.filter(
+        email__iexact=order.email,
+        check_in__lte=order.order_date,
+        check_out__gte=order.order_date,
+        status__in=(
+            LodgeReservation.Status.CONFIRMED,
+            LodgeReservation.Status.CHECKED_IN,
+        ),
+    ).exists()
+
+
+def reservation_food_review_invitation_links(reservation):
+    if not reservation.email:
+        return []
+
+    orders = Order.objects.filter(
+        email__iexact=reservation.email,
+        order_date__gte=reservation.check_in,
+        order_date__lte=reservation.check_out,
+        order_type__in=(Order.OrderType.DINE_IN, Order.OrderType.LODGE),
+        status=Order.Status.COMPLETED,
+        payment_status=Order.PaymentStatus.PAID,
+        total_ugx__gt=0,
+    ).order_by("order_date", "created_at", "pk")
+    return [
+        link
+        for order in orders
+        for link in order_review_invitation_links(order)
+    ]
+
+
 def _eligible_reservation_review_token(reservation):
     if (
         not reservation_is_review_eligible(reservation)

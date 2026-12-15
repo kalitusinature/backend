@@ -5945,6 +5945,54 @@ class CustomerReviewApiTests(TestCase):
             )
         return reservation
 
+    def test_recent_public_reviews_feed_includes_cottages_and_food_only(self):
+        order = self.create_completed_order(self.product)
+        CustomerReview.objects.create(
+            product=self.product,
+            order=order,
+            reviewer_name="Dining Guest",
+            rating=5,
+            comment="A lovely breakfast.",
+        )
+        reservation = self.create_completed_stay(paid=False)
+        CustomerReview.objects.create(
+            lodge=self.lodge,
+            reservation=reservation,
+            reviewer_name="Stay Guest",
+            rating=4,
+            comment="A peaceful cottage.",
+        )
+        farm_order = self.create_completed_order(self.other_product)
+        farm_order.order_type = Order.OrderType.FARM_SALE
+        farm_order.save(update_fields=["order_type"])
+        CustomerReview.objects.create(
+            product=self.other_product,
+            order=farm_order,
+            reviewer_name="Farm Guest",
+            rating=3,
+            comment="Fresh produce.",
+        )
+
+        response = self.client.get("/api/v1/reviews/recent/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["reviews"]), 2)
+        reviews_by_type = {
+            review["target_type"]: review for review in response.data["reviews"]
+        }
+        self.assertEqual(
+            reviews_by_type["cottage"]["target_name"],
+            "Review Cottage",
+        )
+        self.assertEqual(
+            reviews_by_type["food"]["target_name"],
+            "Resort Pancakes",
+        )
+        self.assertNotIn(
+            "Farm Guest",
+            [review["reviewer_name"] for review in response.data["reviews"]],
+        )
+
     def test_completed_order_customer_can_rate_a_purchased_product_once(self):
         order = self.create_completed_order(self.product)
         token = product_review_token(order, self.product)
@@ -6160,6 +6208,68 @@ class CustomerReviewApiTests(TestCase):
         self.assertIn(
             "&amp;rating=5",
             reservation_invitation.kwargs["html_message"],
+        )
+
+    def test_stay_checkout_email_combines_cottage_and_matching_food_reviews(self):
+        reservation = self.create_completed_stay(paid=False)
+        reservation.email = "reviewer@example.com"
+        reservation.save(update_fields=["email"])
+
+        matching_order = self.create_completed_order(self.product)
+        matching_order.order_date = reservation.check_in + timedelta(days=1)
+        matching_order.save(update_fields=["order_date"])
+
+        wrong_email_order = self.create_completed_order(self.other_product)
+        wrong_email_order.email = "different@example.com"
+        wrong_email_order.order_date = matching_order.order_date
+        wrong_email_order.save(update_fields=["email", "order_date"])
+
+        outside_stay_order = self.create_completed_order(self.other_product)
+        outside_stay_order.email = reservation.email
+        outside_stay_order.order_date = reservation.check_out + timedelta(days=1)
+        outside_stay_order.save(update_fields=["email", "order_date"])
+
+        with patch("core.email_notifications._send_email") as send_email:
+            notify_reservation_status(
+                reservation,
+                LodgeReservation.Status.CHECKED_IN,
+            )
+
+        review_emails = [
+            call
+            for call in send_email.call_args_list
+            if call.args[0].startswith("Rate your Kalitusi stay")
+        ]
+        self.assertEqual(len(review_emails), 1)
+        invitation = review_emails[0]
+        self.assertIn("Cottage: Review Cottage", invitation.args[1])
+        self.assertIn("Food: Resort Pancakes", invitation.args[1])
+        self.assertNotIn("Fresh Juice", invitation.args[1])
+        self.assertIn("Rate your Kalitusi stay and food", invitation.args[0])
+
+    def test_food_review_email_is_deferred_during_matching_stay(self):
+        reservation = self.create_completed_stay(
+            status=LodgeReservation.Status.CHECKED_IN,
+            paid=False,
+        )
+        reservation.email = "reviewer@example.com"
+        reservation.save(update_fields=["email"])
+        order = self.create_completed_order(self.product)
+        order.order_date = reservation.check_in
+        order.save(update_fields=["order_date"])
+
+        with patch("core.email_notifications._send_email") as send_email:
+            notify_order_updated(
+                order,
+                Order.Status.READY,
+                Order.PaymentStatus.PAID,
+            )
+
+        self.assertFalse(
+            any(
+                call.args[0].startswith("Rate your Kalitusi order -")
+                for call in send_email.call_args_list
+            )
         )
 
     def test_unpaid_order_and_not_checked_out_stay_do_not_get_review_invitations(self):
