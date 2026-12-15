@@ -121,6 +121,12 @@ from .review_api_views import (
     ReviewAccessView,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
+from .customer_directory_api_views import (
+    StaffCustomerAccountDetail,
+    StaffCustomerDirectory,
+    StaffCustomerErase,
+    StaffGuestCustomerDetail,
+)
 from .traffic_analytics_api_views import (
     WebsiteAnalyticsCollect,
     WebsiteTrafficDashboard,
@@ -138,6 +144,26 @@ from .outgoing_email_api_views import (
 )
 
 urlpatterns = [
+    path(
+        "staff/customers/",
+        StaffCustomerDirectory.as_view(),
+        name="staff_customer_directory",
+    ),
+    path(
+        "staff/customers/accounts/<int:pk>/",
+        StaffCustomerAccountDetail.as_view(),
+        name="staff_customer_account_detail",
+    ),
+    path(
+        "staff/customers/guest-detail/",
+        StaffGuestCustomerDetail.as_view(),
+        name="staff_guest_customer_detail",
+    ),
+    path(
+        "staff/customers/erase/",
+        StaffCustomerErase.as_view(),
+        name="staff_customer_erase",
+    ),
     path(
         "analytics/events/",
         WebsiteAnalyticsCollect.as_view(),
