@@ -743,6 +743,8 @@ class CustomerReview(models.Model):
         blank=True,
     )
     reviewer_name = models.CharField(max_length=120)
+    reviewer_photo_url = models.URLField(max_length=1000, blank=True)
+    reviewer_photo_public_id = models.CharField(max_length=255, blank=True)
     rating = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(5)]
     )

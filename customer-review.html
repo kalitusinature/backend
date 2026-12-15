@@ -13,6 +13,9 @@
                 .cj-review-list{display:grid;gap:12px;margin:20px 0}
                 .cj-review-item{padding:14px;border:1px solid #e8ece9;border-radius:9px;background:#fbfcfb}
                 .cj-review-item-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+                .cj-review-reviewer{display:flex;align-items:center;gap:8px}
+                .cj-review-avatar{display:grid;width:32px;height:32px;place-items:center;overflow:hidden;border-radius:50%;background:#e8f1ea;color:#47745a;font-size:11px;font-weight:800}
+                .cj-review-avatar img{width:100%;height:100%;object-fit:cover}
                 .cj-review-stars{color:#f36b21;letter-spacing:1px}
                 .cj-review-date{color:#78837f;font-size:12px}
                 .cj-review-comment{margin:8px 0 0;color:#4f5b57;line-height:1.55;white-space:pre-line}
@@ -21,6 +24,12 @@
                 .cj-review-form h2{margin:0;font-size:21px}
                 .cj-review-field{display:grid;gap:6px;color:#53645c;font-size:13px;font-weight:700}
                 .cj-review-field textarea{width:100%;padding:11px;border:1px solid #dfe4e1;border-radius:7px;font:inherit;color:#203b38;background:#fff}
+                .cj-review-field input[type=file]{font:inherit}
+                .cj-review-photo-preview{width:88px;height:88px;overflow:hidden;border-radius:50%;background:#edf2ee}
+                .cj-review-photo-preview[hidden]{display:none}
+                .cj-review-photo-preview img{width:100%;height:100%;object-fit:cover}
+                .cj-review-photo-consent{display:flex;align-items:flex-start;gap:8px;color:#53645c;font-size:12px;line-height:1.5}
+                .cj-review-photo-consent input{margin-top:3px}
                 .cj-review-rating{display:grid;gap:6px;margin:0;padding:0;border:0}
                 .cj-review-rating legend{padding:0;color:#53645c;font-size:13px;font-weight:700}
                 .cj-review-rating-stars{position:relative;display:flex;justify-content:flex-start;width:max-content}
@@ -65,6 +74,17 @@
                             <label class="cj-review-field">Your review
                                 <textarea name="comment" maxlength="2000" required="required"></textarea>
                             </label>
+                            <label class="cj-review-field">Profile photo (optional)
+                                <input name="image_file" type="file" accept="image/png,image/jpeg,image/webp"/>
+                            </label>
+                            <p class="cj-review-copy">PNG, JPEG, or WebP up to 10 MB. Your photo is public only if you check the consent box.</p>
+                            <div class="cj-review-photo-preview" id="cjReviewPhotoPreview" hidden="hidden">
+                                <img id="cjReviewPhotoPreviewImage" alt="Profile photo preview"/>
+                            </div>
+                            <label class="cj-review-photo-consent">
+                                <input name="photo_consent" type="checkbox" value="true"/>
+                                <span>I agree to display this photo publicly alongside my review.</span>
+                            </label>
                             <p class="cj-review-status" id="cjReviewFormStatus" role="status" aria-live="polite"></p>
                             <button class="cj-review-submit" type="submit">Submit review</button>
                         </form>
@@ -95,6 +115,10 @@
                     var list=document.getElementById('cjReviewList');
                     var ratingValue=document.getElementById('cjReviewRatingValue');
                     var ratingStars=form.querySelector('.cj-review-rating-stars');
+                    var photoInput=form.elements.image_file;
+                    var photoPreview=document.getElementById('cjReviewPhotoPreview');
+                    var photoPreviewImage=document.getElementById('cjReviewPhotoPreviewImage');
+                    var photoPreviewUrl='';
 
                     function showStatus(message,isError){
                         status.textContent=message;
@@ -112,8 +136,25 @@
                             item.className='cj-review-item';
                             var head=document.createElement('div');
                             head.className='cj-review-item-head';
+                            var reviewer=document.createElement('div');
+                            reviewer.className='cj-review-reviewer';
+                            var avatar=document.createElement('span');
+                            avatar.className='cj-review-avatar';
+                            var initials=review.reviewer_name.trim().split(/\s+/).slice(0,2).map(function(part){return part.charAt(0);}).join('').toUpperCase();
+                            avatar.textContent=initials||'?';
+                            if(typeof review.reviewer_photo_url==='string'){
+                              if(review.reviewer_photo_url){
+                                var avatarImage=document.createElement('img');
+                                avatarImage.src=review.reviewer_photo_url;
+                                avatarImage.alt='Photo of '+review.reviewer_name;
+                                avatarImage.referrerPolicy='no-referrer';
+                                avatarImage.addEventListener('error',function(){avatar.textContent=initials||'?';});
+                                avatar.replaceChildren(avatarImage);
+                              }
+                            }
                             var name=document.createElement('strong');
                             name.textContent=review.reviewer_name;
+                            reviewer.append(avatar,name);
                             var stars=document.createElement('span');
                             stars.className='cj-review-stars';
                             stars.setAttribute('aria-label',review.rating+' out of 5 stars');
@@ -122,7 +163,7 @@
                             date.className='cj-review-date';
                             date.dateTime=review.created_at;
                             date.textContent=new Date(review.created_at).toLocaleDateString();
-                            head.append(name,stars,date);
+                            head.append(reviewer,stars,date);
                             var comment=document.createElement('p');
                             comment.className='cj-review-comment';
                             comment.textContent=review.comment;
@@ -150,10 +191,12 @@
                                 showStatus('No reviews yet.');
                             }
                             form.hidden=!data.can_review;
-                            if(data.can_review&&/^[1-5]$/.test(initialRating)){
-                                document.getElementById('cjReviewRating'+initialRating).checked=true;
-                                ratingValue.textContent=initialRating+' out of 5 stars';
-                                updateRatingStars(initialRating);
+                            if(data.can_review){
+                                if(/^[1-5]$/.test(initialRating)){
+                                    document.getElementById('cjReviewRating'+initialRating).checked=true;
+                                    ratingValue.textContent=initialRating+' out of 5 stars';
+                                    updateRatingStars(initialRating);
+                                }
                             }
                             if(!data.can_review)showStatus('A review has already been submitted for this completed visit.');
                         }catch(error){
@@ -178,6 +221,24 @@
                     form.addEventListener('reset',function(){
                         ratingValue.textContent='Choose a rating';
                         updateRatingStars(0);
+                        photoPreview.hidden=true;
+                        photoInput.value='';
+                        photoPreviewImage.removeAttribute('src');
+                        if(photoPreviewUrl)URL.revokeObjectURL(photoPreviewUrl);
+                        photoPreviewUrl='';
+                    });
+                    photoInput.addEventListener('change',function(){
+                        if(photoPreviewUrl)URL.revokeObjectURL(photoPreviewUrl);
+                        photoPreviewUrl='';
+                        var file=photoInput.files?photoInput.files[0]:null;
+                        if(!file){
+                            photoPreview.hidden=true;
+                            photoPreviewImage.removeAttribute('src');
+                            return;
+                        }
+                        photoPreviewUrl=URL.createObjectURL(file);
+                        photoPreviewImage.src=photoPreviewUrl;
+                        photoPreview.hidden=false;
                     });
                     form.addEventListener('submit',async function(event){
                         event.preventDefault();
@@ -187,14 +248,12 @@
                         formStatus.textContent='Submitting your review…';
                         formStatus.classList.remove('error');
                         try{
+                            var body=new FormData(form);
+                            body.append('token',token);
                             var response=await fetch(apiBase+'/reviews/access/',{
                                 method:'POST',
-                                headers:{Accept:'application/json','Content-Type':'application/json'},
-                                body:JSON.stringify({
-                                    token:token,
-                                    rating:Number(new FormData(form).get('rating')),
-                                    comment:new FormData(form).get('comment')
-                                })
+                                headers:{Accept:'application/json'},
+                                body:body
                             });
                             var data=await response.json();
                             if(!response.ok)throw new Error(data.detail||Object.values(data).flat().join(' ')||'Could not submit your review.');

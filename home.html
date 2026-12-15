@@ -208,92 +208,6 @@
                     <p><img src="/web/image/website.portrait_lg_2" class="img img-fluid rounded" alt="Events and gatherings at Kalitusi Nature Resort" style="width: 100% !important;" loading="lazy" src.translate="/web/image/website.portrait_lg_2"/></p>
                     <p>
         A serene setting for retreats, celebrations, and special moments
-    </section>
-    <section class="cj-home-reviews" id="guest-reviews" aria-labelledby="cjHomeReviewsTitle">
-        <style>
-            .cj-home-reviews{padding:clamp(44px,7vw,80px) 0;background:#f3f7f4;color:#203b30}
-            .cj-home-reviews-inner{width:min(1120px,calc(100% - 32px));margin:0 auto}
-            .cj-home-reviews-heading{max-width:680px;margin:0 auto 30px;text-align:center}
-            .cj-home-reviews-eyebrow{color:#548267;font-size:11px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase}
-            .cj-home-reviews-heading h2{margin:8px 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:clamp(28px,4vw,40px);line-height:1.15}
-            .cj-home-reviews-heading p{margin:0;color:#6d7f74;font-size:15px;line-height:1.65}
-            .cj-home-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
-            .cj-home-review-card{display:flex;min-width:0;min-height:220px;flex-direction:column;padding:22px;border:1px solid #e1e9e3;border-radius:16px;background:#fff;box-shadow:0 10px 28px rgba(32,59,48,.06)}
-            .cj-home-review-stars{color:#d88b31;font-size:17px;letter-spacing:2px}
-            .cj-home-review-quote{flex:1;margin:15px 0 22px;color:#40584a;font-size:14px;line-height:1.7;overflow-wrap:anywhere;white-space:pre-line}
-            .cj-home-review-person{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:13px;border-top:1px solid #edf1ee}
-            .cj-home-review-person strong{display:block;color:#2e4838;font-size:13px}
-            .cj-home-review-person time{display:block;margin-top:3px;color:#87968c;font-size:11px}
-            .cj-home-review-tag{flex:0 0 auto;padding:6px 9px;border-radius:20px;background:#edf5ef;color:#47745a;font-size:10px;font-weight:750;text-transform:capitalize}
-            .cj-home-reviews-status{min-height:20px;margin:12px 0 0;color:#78877d;font-size:12px;text-align:center}
-            @media(max-width:760px){.cj-home-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-home-review-card{min-height:200px;padding:17px}}
-            @media(max-width:520px){.cj-home-reviews-inner{width:calc(100% - 24px)}.cj-home-review-grid{grid-template-columns:1fr}.cj-home-review-card{min-height:0}.cj-home-review-quote{margin:12px 0 17px}}
-        </style>
-        <div class="cj-home-reviews-inner">
-            <header class="cj-home-reviews-heading">
-                <span class="cj-home-reviews-eyebrow">Guest voices</span>
-                <h2 id="cjHomeReviewsTitle">Stories from our guests</h2>
-                <p>Real words from guests who have stayed in our cottages and enjoyed our food.</p>
-            </header>
-            <div class="cj-home-review-grid" id="cjHomeReviewGrid" aria-live="polite"></div>
-            <p class="cj-home-reviews-status" id="cjHomeReviewsStatus" role="status">Loading recent reviews…</p>
-        </div>
-        <script>
-            (function(){
-                var grid=document.getElementById('cjHomeReviewGrid');
-                var status=document.getElementById('cjHomeReviewsStatus');
-                if(!grid||!status)return;
-                var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
-                function makeReviewCard(review){
-                    var article=document.createElement('article');
-                    article.className='cj-home-review-card';
-                    var stars=document.createElement('div');
-                    stars.className='cj-home-review-stars';
-                    stars.setAttribute('role','img');
-                    stars.setAttribute('aria-label',review.rating+' out of 5 stars');
-                    stars.textContent='★'.repeat(review.rating)+'☆'.repeat(5-review.rating);
-                    var quote=document.createElement('blockquote');
-                    quote.className='cj-home-review-quote';
-                    quote.textContent='“'+review.comment+'”';
-                    var person=document.createElement('footer');
-                    person.className='cj-home-review-person';
-                    var details=document.createElement('div');
-                    var name=document.createElement('strong');
-                    name.textContent=review.reviewer_name;
-                    var date=document.createElement('time');
-                    date.dateTime=review.created_at;
-                    date.textContent=new Date(review.created_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});
-                    details.append(name,date);
-                    var tag=document.createElement('span');
-                    tag.className='cj-home-review-tag';
-                    tag.textContent=review.target_type==='cottage'?'Cottage · '+review.target_name:'Food · '+review.target_name;
-                    person.append(details,tag);
-                    article.append(stars,quote,person);
-                    return article;
-                }
-                fetch(apiBase+'/reviews/recent/',{headers:{Accept:'application/json'}})
-                    .then(function(response){
-                        if(!response.ok)throw new Error('Review feed unavailable');
-                        return response.json();
-                    })
-                    .then(function(data){
-                        var reviews=Array.isArray(data.reviews)?data.reviews:[];
-                        grid.replaceChildren();
-                        reviews.forEach(function(review){
-                            if(typeof review.reviewer_name!=='string'||typeof review.comment!=='string')return;
-                            if(!Number.isInteger(review.rating)||![1,2,3,4,5].includes(review.rating))return;
-                            if(typeof review.target_name!=='string'||typeof review.created_at!=='string')return;
-                            if(['cottage','food'].indexOf(review.target_type)===-1)return;
-                            grid.appendChild(makeReviewCard(review));
-                        });
-                        status.textContent=grid.children.length?'':'Guest reviews will appear here after our first verified reviews.';
-                    })
-                    .catch(function(){
-                        grid.replaceChildren();
-                        status.textContent='Guest reviews are temporarily unavailable. Please check back soon.';
-                    });
-            })();
-        </script>
     </p>
                 </div>
             </div>
@@ -399,6 +313,129 @@
                 </div>
             </div>
         </div>
-    </section></div>
+    </section>
+    <section class="cj-home-reviews" id="guest-reviews" aria-labelledby="cjHomeReviewsTitle">
+        <style>
+            .cj-home-reviews{padding:clamp(44px,7vw,80px) 0;background:#f3f7f4;color:#203b30}
+            .cj-home-reviews-inner{width:min(1120px,calc(100% - 32px));margin:0 auto}
+            .cj-home-reviews-heading{max-width:680px;margin:0 auto 30px;text-align:center}
+            .cj-home-reviews-eyebrow{color:#548267;font-size:11px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase}
+            .cj-home-reviews-heading h2{margin:8px 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:clamp(28px,4vw,40px);line-height:1.15}
+            .cj-home-reviews-heading p{margin:0;color:#6d7f74;font-size:15px;line-height:1.65}
+            .cj-home-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+            .cj-home-review-card{display:flex;min-width:0;min-height:220px;flex-direction:column;padding:22px;border:1px solid #e1e9e3;border-radius:16px;background:#fff;box-shadow:0 10px 28px rgba(32,59,48,.06)}
+            .cj-home-review-target-image{width:100%;aspect-ratio:16/9;margin-bottom:16px;border-radius:10px;object-fit:cover;background:#edf2ee}
+            .cj-home-review-stars{color:#d88b31;font-size:17px;letter-spacing:2px}
+            .cj-home-review-quote{flex:1;margin:15px 0 22px;color:#40584a;font-size:14px;line-height:1.7;overflow-wrap:anywhere;white-space:pre-line}
+            .cj-home-review-person{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:13px;border-top:1px solid #edf1ee}
+            .cj-home-review-person-details{display:flex;min-width:0;align-items:center;gap:9px}
+            .cj-home-review-avatar{display:grid;width:36px;height:36px;flex:0 0 36px;place-items:center;overflow:hidden;border-radius:50%;background:#e8f1ea;color:#47745a;font-size:12px;font-weight:800}
+            .cj-home-review-avatar img{width:100%;height:100%;object-fit:cover}
+            .cj-home-review-person strong{display:block;color:#2e4838;font-size:13px}
+            .cj-home-review-person time{display:block;margin-top:3px;color:#87968c;font-size:11px}
+            .cj-home-review-tag{flex:0 0 auto;padding:6px 9px;border-radius:20px;background:#edf5ef;color:#47745a;font-size:10px;font-weight:750;text-transform:capitalize}
+            .cj-home-reviews-status{min-height:20px;margin:12px 0 0;color:#78877d;font-size:12px;text-align:center}
+            @media(max-width:760px){.cj-home-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-home-review-card{min-height:200px;padding:17px}}
+            @media(max-width:520px){.cj-home-reviews-inner{width:calc(100% - 24px)}.cj-home-review-grid{grid-template-columns:1fr}.cj-home-review-card{min-height:0}.cj-home-review-quote{margin:12px 0 17px}}
+        </style>
+        <div class="cj-home-reviews-inner">
+            <header class="cj-home-reviews-heading">
+                <span class="cj-home-reviews-eyebrow">Guest voices</span>
+                <h2 id="cjHomeReviewsTitle">Stories from our guests</h2>
+                <p>Real words from guests who have stayed in our cottages and enjoyed our food.</p>
+            </header>
+            <div class="cj-home-review-grid" id="cjHomeReviewGrid" aria-live="polite"></div>
+            <p class="cj-home-reviews-status" id="cjHomeReviewsStatus" role="status">Loading recent reviews…</p>
+        </div>
+        <script>
+            (function(){
+                var grid=document.getElementById('cjHomeReviewGrid');
+                var status=document.getElementById('cjHomeReviewsStatus');
+                if(!grid||!status)return;
+                var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                function makeReviewCard(review){
+                    var article=document.createElement('article');
+                    article.className='cj-home-review-card';
+                    if(typeof review.target_image_url==='string'){
+                        if(review.target_image_url){
+                            var targetImage=document.createElement('img');
+                            targetImage.className='cj-home-review-target-image';
+                            targetImage.src=review.target_image_url;
+                            targetImage.alt=review.target_name;
+                            targetImage.loading='lazy';
+                            targetImage.referrerPolicy='no-referrer';
+                            targetImage.addEventListener('error',function(){targetImage.remove();});
+                            article.appendChild(targetImage);
+                        }
+                    }
+                    var stars=document.createElement('div');
+                    stars.className='cj-home-review-stars';
+                    stars.setAttribute('role','img');
+                    stars.setAttribute('aria-label',review.rating+' out of 5 stars');
+                    stars.textContent='★'.repeat(review.rating)+'☆'.repeat(5-review.rating);
+                    var quote=document.createElement('blockquote');
+                    quote.className='cj-home-review-quote';
+                    quote.textContent='“'+review.comment+'”';
+                    var person=document.createElement('footer');
+                    person.className='cj-home-review-person';
+                    var details=document.createElement('div');
+                    details.className='cj-home-review-person-details';
+                    var avatar=document.createElement('span');
+                    avatar.className='cj-home-review-avatar';
+                    var initials=review.reviewer_name.trim().split(/\s+/).slice(0,2).map(function(part){return part.charAt(0);}).join('').toUpperCase();
+                    avatar.textContent=initials||'?';
+                    if(typeof review.reviewer_photo_url==='string'){
+                        if(review.reviewer_photo_url){
+                            var avatarImage=document.createElement('img');
+                            avatarImage.src=review.reviewer_photo_url;
+                            avatarImage.alt='Photo of '+review.reviewer_name;
+                            avatarImage.loading='lazy';
+                            avatarImage.referrerPolicy='no-referrer';
+                            avatarImage.addEventListener('error',function(){avatar.textContent=initials||'?';});
+                            avatar.replaceChildren(avatarImage);
+                        }
+                    }
+                    var name=document.createElement('strong');
+                    name.textContent=review.reviewer_name;
+                    var date=document.createElement('time');
+                    date.dateTime=review.created_at;
+                    date.textContent=new Date(review.created_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});
+                    var textDetails=document.createElement('div');
+                    textDetails.append(name,date);
+                    details.append(avatar,textDetails);
+                    var tag=document.createElement('span');
+                    tag.className='cj-home-review-tag';
+                    tag.textContent=review.target_type==='cottage'?'Cottage · '+review.target_name:'Food · '+review.target_name;
+                    person.append(details,tag);
+                    article.append(stars,quote,person);
+                    return article;
+                }
+                fetch(apiBase+'/reviews/recent/',{headers:{Accept:'application/json'}})
+                    .then(function(response){
+                        if(!response.ok)throw new Error('Review feed unavailable');
+                        return response.json();
+                    })
+                    .then(function(data){
+                        var reviews=Array.isArray(data.reviews)?data.reviews:[];
+                        grid.replaceChildren();
+                        reviews.forEach(function(review){
+                            if(typeof review.reviewer_name!=='string'||typeof review.comment!=='string')return;
+                            if(!Number.isInteger(review.rating)||![1,2,3,4,5].includes(review.rating))return;
+                            if(typeof review.target_name!=='string'||typeof review.created_at!=='string')return;
+                            if(['cottage','food'].indexOf(review.target_type)===-1)return;
+                            if(typeof review.target_image_url!=='string')review.target_image_url='';
+                            if(typeof review.reviewer_photo_url!=='string')review.reviewer_photo_url='';
+                            grid.appendChild(makeReviewCard(review));
+                        });
+                        status.textContent=grid.children.length?'':'Guest reviews will appear here after our first verified reviews.';
+                    })
+                    .catch(function(){
+                        grid.replaceChildren();
+                        status.textContent='Guest reviews are temporarily unavailable. Please check back soon.';
+                    });
+            })();
+        </script>
+    </section>
+</div>
     </t>
 </t>

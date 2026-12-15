@@ -5946,11 +5946,22 @@ class CustomerReviewApiTests(TestCase):
         return reservation
 
     def test_recent_public_reviews_feed_includes_cottages_and_food_only(self):
+        self.product.image_url = (
+            "https://res.cloudinary.com/kalitusi/image/upload/pancakes.jpg"
+        )
+        self.product.save(update_fields=["image_url"])
+        self.lodge.image_url = (
+            "https://res.cloudinary.com/kalitusi/image/upload/cottage.jpg"
+        )
+        self.lodge.save(update_fields=["image_url"])
         order = self.create_completed_order(self.product)
         CustomerReview.objects.create(
             product=self.product,
             order=order,
             reviewer_name="Dining Guest",
+            reviewer_photo_url=(
+                "https://res.cloudinary.com/kalitusi/image/upload/guest.jpg"
+            ),
             rating=5,
             comment="A lovely breakfast.",
         )
@@ -5985,8 +5996,20 @@ class CustomerReviewApiTests(TestCase):
             "Review Cottage",
         )
         self.assertEqual(
+            reviews_by_type["cottage"]["target_image_url"],
+            self.lodge.image_url,
+        )
+        self.assertEqual(
             reviews_by_type["food"]["target_name"],
             "Resort Pancakes",
+        )
+        self.assertEqual(
+            reviews_by_type["food"]["target_image_url"],
+            self.product.image_url,
+        )
+        self.assertEqual(
+            reviews_by_type["food"]["reviewer_photo_url"],
+            "https://res.cloudinary.com/kalitusi/image/upload/guest.jpg",
         )
         self.assertNotIn(
             "Farm Guest",
@@ -6046,6 +6069,60 @@ class CustomerReviewApiTests(TestCase):
             )
         )
         self.assertEqual(CustomerReview.objects.count(), 1)
+
+    def test_guest_photo_upload_requires_consent_and_is_saved(self):
+        order = self.create_completed_order(self.product)
+        token = product_review_token(order, self.product)
+        image = SimpleUploadedFile(
+            "guest.png",
+            b"test-image",
+            content_type="image/png",
+        )
+        payload = {
+            "token": token,
+            "rating": "5",
+            "comment": "A lovely breakfast.",
+            "image_file": image,
+        }
+
+        with patch(
+            "core.review_api_views._upload_cloudinary_image",
+            return_value={
+                "secure_url": "https://res.cloudinary.com/kalitusi/guest.png",
+                "public_id": "kalitusi/guest-reviews/test",
+            },
+        ) as upload:
+            no_consent_response = self.client.post(
+                "/api/v1/reviews/access/",
+                payload,
+                format="multipart",
+            )
+            self.assertEqual(no_consent_response.status_code, 400)
+            upload.assert_not_called()
+
+            payload["photo_consent"] = "true"
+            payload["image_file"] = SimpleUploadedFile(
+                "guest.png",
+                b"test-image",
+                content_type="image/png",
+            )
+            response = self.client.post(
+                "/api/v1/reviews/access/",
+                payload,
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.data["reviewer_photo_url"],
+            "https://res.cloudinary.com/kalitusi/guest.png",
+        )
+        review = CustomerReview.objects.get(order=order)
+        self.assertEqual(
+            review.reviewer_photo_public_id,
+            "kalitusi/guest-reviews/test",
+        )
+        upload.assert_called_once()
 
     def test_product_review_link_requires_completed_paid_matching_order_item(self):
         incomplete_order = self.create_completed_order(

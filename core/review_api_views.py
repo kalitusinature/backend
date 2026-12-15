@@ -14,6 +14,11 @@ from .review_serializers import (
     PublicRecentReviewSerializer,
     ReviewAccessSubmitSerializer,
 )
+from .staff_api_serializers import (
+    _delete_cloudinary_image,
+    _new_image_public_id,
+    _upload_cloudinary_image,
+)
 from .review_tokens import resolve_review_link
 
 
@@ -112,6 +117,17 @@ class ReviewAccessView(PublicReviewListCreate):
                 "rating": serializer.validated_data["rating"],
                 "comment": serializer.validated_data["comment"],
             }
+            upload_result = None
+            image_file = serializer.validated_data.get("image_file")
+            if image_file:
+                upload_result = _upload_cloudinary_image(
+                    image_file,
+                    _new_image_public_id("guest-reviews"),
+                )
+                review_fields.update(
+                    reviewer_photo_url=upload_result["secure_url"],
+                    reviewer_photo_public_id=upload_result["public_id"],
+                )
             if context["kind"] == "product":
                 review_fields.update(
                     product=context["target"],
@@ -132,6 +148,8 @@ class ReviewAccessView(PublicReviewListCreate):
                 with transaction.atomic():
                     review = CustomerReview.objects.create(**review_fields)
             except IntegrityError:
+                if upload_result:
+                    _delete_cloudinary_image(upload_result["public_id"])
                 if not CustomerReview.objects.filter(**review_lookup).exists():
                     raise
                 raise ValidationError(
