@@ -10,6 +10,11 @@
                 .cj-review-copy,.cj-review-status{color:#65756e;line-height:1.6}
                 .cj-review-status{min-height:24px;margin:12px 0}
                 .cj-review-status.error{color:#a63d36}
+                .cj-review-target{display:flex;align-items:center;gap:14px;margin:20px 0;padding:12px;border:1px solid #e8ece9;border-radius:10px;background:#fbfcfb}
+                .cj-review-target[hidden],.cj-review-target img[hidden]{display:none}
+                .cj-review-target img{width:76px;height:76px;flex:0 0 76px;object-fit:cover;border-radius:8px;background:#edf2ee}
+                .cj-review-target strong{display:block;color:#29473b}
+                .cj-review-target span{display:block;margin-top:4px;color:#78837f;font-size:12px}
                 .cj-review-list{display:grid;gap:12px;margin:20px 0}
                 .cj-review-item{padding:14px;border:1px solid #e8ece9;border-radius:9px;background:#fbfcfb}
                 .cj-review-item-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -53,6 +58,10 @@
                         <span class="cj-review-eyebrow" id="cjReviewEyebrow">VERIFIED CUSTOMER REVIEW</span>
                         <h1 id="cjReviewTitle">Share your experience</h1>
                         <p class="cj-review-copy" id="cjReviewIntro">This private review link is checking your completed visit.</p>
+                        <div class="cj-review-target" id="cjReviewTarget" hidden="hidden">
+                            <img id="cjReviewTargetImage" alt="" hidden="hidden"/>
+                            <div><strong id="cjReviewTargetName"></strong><span id="cjReviewCustomerName"></span></div>
+                        </div>
                         <p class="cj-review-status" id="cjReviewStatus" role="status" aria-live="polite">Checking your review link…</p>
                         <div class="cj-review-list" id="cjReviewList"></div>
                         <form class="cj-review-form" id="cjReviewForm" hidden="hidden">
@@ -131,6 +140,10 @@
                     var title=document.getElementById('cjReviewTitle');
                     var intro=document.getElementById('cjReviewIntro');
                     var status=document.getElementById('cjReviewStatus');
+                    var targetCard=document.getElementById('cjReviewTarget');
+                    var targetName=document.getElementById('cjReviewTargetName');
+                    var targetImage=document.getElementById('cjReviewTargetImage');
+                    var customerName=document.getElementById('cjReviewCustomerName');
                     var form=document.getElementById('cjReviewForm');
                     var formStatus=document.getElementById('cjReviewFormStatus');
                     var list=document.getElementById('cjReviewList');
@@ -235,10 +248,23 @@
                             var data=await response.json();
                             if(!response.ok)throw new Error(data.detail||'This review link is invalid or no longer eligible.');
                             title.textContent='Review '+data.name;
-                            eyebrow.textContent='VERIFIED CUSTOMER REVIEW';
-                            intro.textContent=data.kind==='product'
-                                ?'Thank you for your completed and paid order. Share feedback on this item.'
-                                :'Thank you for your checked-out stay. Share feedback on this cottage.';
+                            targetCard.hidden=false;
+                            targetName.textContent=data.name;
+                            if(data.image_url){
+                                targetImage.src=data.image_url;
+                                targetImage.alt='Image of '+data.name;
+                                targetImage.hidden=false;
+                            }
+                            if(data.kind==='assigned'){
+                                eyebrow.textContent='PERSONAL REVIEW REQUEST';
+                                customerName.textContent=data.customer_name?'Requested for '+data.customer_name:'';
+                                intro.textContent='Please share your experience with the item selected for you.';
+                            }else{
+                                eyebrow.textContent='VERIFIED CUSTOMER REVIEW';
+                                intro.textContent=data.kind==='product'
+                                    ?'Thank you for your completed and paid order. Share feedback on this item.'
+                                    :'Thank you for your checked-out stay. Share feedback on this cottage.';
+                            }
                             renderReviews(data.reviews);
                             if(data.review_count){
                                 showStatus(Number(data.average_rating).toFixed(1)+' out of 5 from '+data.review_count+' review'+(data.review_count===1?'':'s')+'.');

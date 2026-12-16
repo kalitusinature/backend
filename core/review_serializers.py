@@ -64,6 +64,34 @@ class ReviewAccessSubmitSerializer(serializers.Serializer):
         return attrs
 
 
+class ReviewRequestCreateSerializer(serializers.Serializer):
+    customer_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    customer_name = serializers.CharField(
+        max_length=120,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    email = serializers.EmailField(max_length=254, required=False, allow_blank=True)
+    phone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    target_type = serializers.ChoiceField(
+        choices=("accommodation", "food", "farm", "service"),
+    )
+    target_id = serializers.IntegerField(min_value=1)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if not attrs.get("customer_id") and not attrs.get("customer_name", "").strip():
+            raise serializers.ValidationError(
+                {"customer_name": "Enter a name or select an existing customer."}
+            )
+        return attrs
+
+
 class PublicReviewSubmitSerializer(serializers.Serializer):
     product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
     reviewer_name = serializers.CharField(max_length=120, trim_whitespace=True)

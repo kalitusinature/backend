@@ -3,6 +3,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -11,11 +12,19 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import CustomerReview, Lodge, Order, Product
+from .models import (
+    CustomerProfile,
+    CustomerReview,
+    Lodge,
+    Order,
+    Product,
+    ReviewRequest,
+)
 from .review_serializers import (
     CustomerReviewSerializer,
     PublicReviewSubmitSerializer,
     PublicRecentReviewSerializer,
+    ReviewRequestCreateSerializer,
     ReviewAccessSubmitSerializer,
     StaffCustomerReviewSerializer,
 )
@@ -25,7 +34,13 @@ from .staff_api_serializers import (
     _new_image_public_id,
     _upload_cloudinary_image,
 )
-from .review_tokens import resolve_review_link
+from .review_tokens import (
+    new_review_request_token,
+    resolve_review_link,
+    review_page_url,
+    review_request_token_digest,
+)
+from .category_utils import farm_category_ids
 
 
 class PublicReviewListCreate(APIView):
@@ -255,17 +270,216 @@ class StaffReviewDetail(StaffApiMixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _review_product_group(product, farm_ids):
+    if product.categories.filter(pk__in=farm_ids).exists():
+        return "farm"
+    if product.product_type == Product.ProductType.SERVICE:
+        return "service"
+    return "food"
+
+
+def _review_request_status(review_request):
+    if review_request.completed_at:
+        return "completed"
+    if review_request.opened_at:
+        return "opened"
+    if review_request.sent_at:
+        return "sent"
+    return "pending"
+
+
+def _serialize_review_request(review_request):
+    review = getattr(review_request, "review", None)
+    target = review_request.lodge or review_request.product
+    return {
+        "id": review_request.pk,
+        "customer_name": review_request.customer_name,
+        "email": review_request.email,
+        "phone": review_request.phone,
+        "target_type": review_request.target_type,
+        "target_name": target.name,
+        "note": review_request.admin_note,
+        "created_at": review_request.created_at,
+        "sent_at": review_request.sent_at,
+        "opened_at": review_request.opened_at,
+        "completed_at": review_request.completed_at,
+        "status": _review_request_status(review_request),
+        "created_by_name": review_request.created_by_name,
+        "rating": review.rating if review else None,
+        "comment": review.comment if review else "",
+    }
+
+
+class StaffReviewRequestOptions(StaffApiMixin, APIView):
+    def get(self, request):
+        search = request.query_params.get("search", "").strip()[:100]
+        farm_ids = farm_category_ids()
+        products = Product.objects.filter(is_available=True).exclude(
+            product_type=Product.ProductType.INVENTORY
+        ).prefetch_related("categories")
+        product_options = [
+            {
+                "id": product.pk,
+                "name": product.name,
+                "group": _review_product_group(product, farm_ids),
+            }
+            for product in products
+        ]
+        customers = CustomerProfile.objects.select_related("user").filter(
+            user__is_staff=False,
+            user__is_superuser=False,
+        )
+        if search:
+            customers = customers.filter(
+                Q(full_name__icontains=search)
+                | Q(phone__icontains=search)
+                | Q(user__email__icontains=search)
+            )
+        return Response(
+            {
+                "customers": [
+                    {
+                        "id": profile.pk,
+                        "name": profile.full_name,
+                        "email": profile.user.email,
+                        "phone": profile.phone,
+                    }
+                    for profile in customers.order_by("full_name", "pk")[:100]
+                ],
+                "products": product_options,
+                "lodges": list(
+                    Lodge.objects.filter(is_active=True)
+                    .order_by("name")
+                    .values("id", "name")
+                ),
+            }
+        )
+
+
+class StaffReviewRequestListCreate(StaffApiMixin, APIView):
+    def get(self, request):
+        requests = ReviewRequest.objects.select_related(
+            "product",
+            "lodge",
+            "review",
+        )
+        status_filter = request.query_params.get("status", "").strip()
+        if status_filter not in ("", "pending", "sent", "opened", "completed"):
+            raise ValidationError({"status": "Choose a valid request status."})
+        search = request.query_params.get("search", "").strip()
+        if search:
+            requests = requests.filter(
+                Q(customer_name__icontains=search)
+                | Q(product__name__icontains=search)
+                | Q(lodge__name__icontains=search)
+            )
+        rows = [
+            _serialize_review_request(review_request)
+            for review_request in requests
+        ]
+        if status_filter:
+            rows = [row for row in rows if row["status"] == status_filter]
+        return Response({"results": rows})
+
+    def post(self, request):
+        serializer = ReviewRequestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+
+        customer = None
+        if values.get("customer_id"):
+            customer = get_object_or_404(
+                CustomerProfile.objects.select_related("user"),
+                pk=values["customer_id"],
+                user__is_staff=False,
+                user__is_superuser=False,
+            )
+            customer_name = customer.full_name
+            email = customer.user.email.strip().lower()
+            phone = customer.phone
+        else:
+            customer_name = values["customer_name"].strip()
+            email = values.get("email", "").strip().lower()
+            phone = values.get("phone", "").strip()
+
+        product = None
+        lodge = None
+        if values["target_type"] == "accommodation":
+            lodge = get_object_or_404(
+                Lodge,
+                pk=values["target_id"],
+                is_active=True,
+            )
+        else:
+            farm_ids = farm_category_ids()
+            product = get_object_or_404(
+                Product.objects.filter(is_available=True).exclude(
+                    product_type=Product.ProductType.INVENTORY
+                ).prefetch_related("categories"),
+                pk=values["target_id"],
+            )
+            if _review_product_group(product, farm_ids) != values["target_type"]:
+                raise ValidationError(
+                    {"target_id": "Choose an item from the selected category."}
+                )
+
+        raw_token = new_review_request_token()
+        review_request = ReviewRequest.objects.create(
+            customer=customer,
+            customer_name=customer_name,
+            email=email,
+            phone=phone,
+            product=product,
+            lodge=lodge,
+            token_digest=review_request_token_digest(raw_token),
+            admin_note=values.get("note", "").strip(),
+            created_by=request.user,
+            created_by_name=request.user.get_full_name() or request.user.get_username(),
+        )
+        review_request = ReviewRequest.objects.select_related(
+            "product",
+            "lodge",
+        ).get(pk=review_request.pk)
+        return Response(
+            {
+                **_serialize_review_request(review_request),
+                "url": review_page_url(raw_token),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class StaffReviewRequestSent(StaffApiMixin, APIView):
+    def post(self, request, pk):
+        review_request = get_object_or_404(ReviewRequest, pk=pk)
+        if review_request.sent_at is None:
+            review_request.sent_at = timezone.now()
+            review_request.save(update_fields=("sent_at",))
+        return Response({"sent_at": review_request.sent_at})
+
+
 class ReviewAccessView(PublicReviewListCreate):
     def get(self, request):
         context = resolve_review_link(request.query_params.get("token", ""))
         if context is None:
             raise NotFound("This review link is invalid or no longer eligible.")
+        if context["kind"] == "assigned":
+            review_request = context["review_request"]
+            if review_request.opened_at is None:
+                review_request.opened_at = timezone.now()
+                review_request.save(update_fields=("opened_at",))
         target = context["target"]
         return Response(
             {
                 "kind": context["kind"],
                 "name": target.name,
                 "slug": target.slug,
+                "image_url": target.image_url,
+                "customer_name": (
+                    context["review_request"].customer_name
+                    if context["kind"] == "assigned"
+                    else ""
+                ),
                 "can_review": context["review"] is None,
                 **self.serialize_reviews(target.reviews.all()),
             }
@@ -284,15 +498,29 @@ class ReviewAccessView(PublicReviewListCreate):
                     {"detail": "This completed visit was already reviewed."}
                 )
 
-            review_fields = {
-                "reviewer_name": (
-                    context["order"].guest_name
-                    if context["kind"] == "product"
-                    else context["reservation"].guest_name
-                ),
-                "rating": serializer.validated_data["rating"],
-                "comment": serializer.validated_data["comment"],
-            }
+            if context["kind"] == "assigned":
+                review_request = context["review_request"]
+                review_fields = {
+                    "reviewer_name": review_request.customer_name,
+                    "email": review_request.email,
+                    "review_request": review_request,
+                    "rating": serializer.validated_data["rating"],
+                    "comment": serializer.validated_data["comment"],
+                }
+                if review_request.product_id:
+                    review_fields["product"] = review_request.product
+                else:
+                    review_fields["lodge"] = review_request.lodge
+            else:
+                review_fields = {
+                    "reviewer_name": (
+                        context["order"].guest_name
+                        if context["kind"] == "product"
+                        else context["reservation"].guest_name
+                    ),
+                    "rating": serializer.validated_data["rating"],
+                    "comment": serializer.validated_data["comment"],
+                }
             upload_result = None
             image_file = serializer.validated_data.get("image_file")
             if image_file:
@@ -309,7 +537,7 @@ class ReviewAccessView(PublicReviewListCreate):
                     product=context["target"],
                     order=context["order"],
                 )
-            else:
+            elif context["kind"] == "lodge":
                 review_fields.update(
                     lodge=context["target"],
                     reservation=context["reservation"],
@@ -320,6 +548,8 @@ class ReviewAccessView(PublicReviewListCreate):
                 for key in ("product", "order", "lodge", "reservation")
                 if key in review_fields
             }
+            if context["kind"] == "assigned":
+                review_lookup = {"review_request": context["review_request"]}
             try:
                 with transaction.atomic():
                     review = CustomerReview.objects.create(**review_fields)
@@ -331,6 +561,9 @@ class ReviewAccessView(PublicReviewListCreate):
                 raise ValidationError(
                     {"detail": "This completed visit was already reviewed."}
                 )
+            if context["kind"] == "assigned":
+                review_request.completed_at = timezone.now()
+                review_request.save(update_fields=("completed_at",))
         return Response(
             CustomerReviewSerializer(review).data,
             status=status.HTTP_201_CREATED,

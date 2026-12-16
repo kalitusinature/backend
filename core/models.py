@@ -747,6 +747,13 @@ class CustomerReview(models.Model):
         null=True,
         blank=True,
     )
+    review_request = models.OneToOneField(
+        "ReviewRequest",
+        on_delete=models.SET_NULL,
+        related_name="review",
+        null=True,
+        blank=True,
+    )
     reviewer_name = models.CharField(max_length=120)
     email = models.EmailField(blank=True)
     reviewer_photo_url = models.URLField(max_length=1000, blank=True)
@@ -787,6 +794,13 @@ class CustomerReview(models.Model):
                         order__isnull=True,
                         reservation__isnull=False,
                     )
+                    | models.Q(
+                        product__isnull=True,
+                        lodge__isnull=False,
+                        order__isnull=True,
+                        reservation__isnull=True,
+                        review_request__isnull=False,
+                    )
                 ),
                 name="review_target_matches_source",
             ),
@@ -807,6 +821,71 @@ class CustomerReview(models.Model):
     def __str__(self):
         target = self.product or self.lodge
         return f"{self.rating}/5 review for {target}"
+
+
+class ReviewRequest(models.Model):
+    class TargetType(models.TextChoices):
+        PRODUCT = "product", "Product or service"
+        LODGE = "lodge", "Accommodation"
+
+    customer = models.ForeignKey(
+        "CustomerProfile",
+        on_delete=models.SET_NULL,
+        related_name="review_requests",
+        null=True,
+        blank=True,
+    )
+    customer_name = models.CharField(max_length=120)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=40, blank=True)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="review_requests",
+        null=True,
+        blank=True,
+    )
+    lodge = models.ForeignKey(
+        Lodge,
+        on_delete=models.PROTECT,
+        related_name="review_requests",
+        null=True,
+        blank=True,
+    )
+    token_digest = models.CharField(max_length=64, unique=True)
+    admin_note = models.TextField(max_length=500, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_review_requests",
+        null=True,
+        blank=True,
+    )
+    created_by_name = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    opened_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(product__isnull=False, lodge__isnull=True)
+                    | models.Q(product__isnull=True, lodge__isnull=False)
+                ),
+                name="review_request_exactly_one_target",
+            )
+        ]
+
+    @property
+    def target_type(self):
+        return self.TargetType.LODGE if self.lodge_id else self.TargetType.PRODUCT
+
+    def __str__(self):
+        target = self.lodge if self.lodge_id else self.product
+        return f"Review request for {self.customer_name} - {target}"
 
 
 class Payment(models.Model):

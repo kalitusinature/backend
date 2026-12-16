@@ -37,6 +37,7 @@ from .models import (
     ChatConversation,
     ChatEmailVerification,
     ChatMessage,
+    CustomerProfile,
     CustomerReview,
     GuestCart,
     Lodge,
@@ -49,6 +50,7 @@ from .models import (
     PaymentReceipt,
     Product,
     ResortConfiguration,
+    ReviewRequest,
     SalesDocument,
     SalesDocumentLine,
     ServiceInquiry,
@@ -5944,6 +5946,116 @@ class CustomerReviewApiTests(TestCase):
                 transaction_reference=f"REVIEW-{uuid.uuid4().hex}",
             )
         return reservation
+
+    def create_review_staff_client(self):
+        user = get_user_model().objects.create_superuser(
+            username="review-request-admin",
+            email="review-request-admin@example.com",
+            password="review-request-admin-password",
+        )
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=user).key}"
+        )
+        return client
+
+    def test_admin_review_request_supports_walk_in_and_single_assigned_review(self):
+        staff_client = self.create_review_staff_client()
+        order_count = Order.objects.count()
+        reservation_count = LodgeReservation.objects.count()
+        payload = {
+            "customer_name": "Walk-in Reviewer",
+            "email": "walkin@example.com",
+            "phone": "+256700000009",
+            "target_type": "food",
+            "target_id": self.product.pk,
+            "note": "Visited for lunch",
+        }
+
+        created = staff_client.post(
+            "/api/v1/staff/review-requests/",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        review_request = ReviewRequest.objects.get()
+        self.assertEqual(review_request.customer_name, "Walk-in Reviewer")
+        self.assertEqual(review_request.product, self.product)
+        self.assertIsNone(review_request.customer_id)
+        self.assertEqual(review_request.created_by.username, "review-request-admin")
+        self.assertEqual(created.data["note"], "Visited for lunch")
+        self.assertEqual(Order.objects.count(), order_count)
+        self.assertEqual(LodgeReservation.objects.count(), reservation_count)
+        token = parse_qs(urlsplit(created.data["url"]).query)["token"][0]
+
+        opened = self.client.get("/api/v1/reviews/access/", {"token": token})
+        submitted = self.client.post(
+            "/api/v1/reviews/access/",
+            {"token": token, "rating": 5, "comment": "Excellent lunch."},
+            format="json",
+        )
+        review_request.refresh_from_db()
+        duplicate = self.client.post(
+            "/api/v1/reviews/access/",
+            {"token": token, "rating": 4, "comment": "Another review."},
+            format="json",
+        )
+        review = CustomerReview.objects.get(review_request=review_request)
+
+        self.assertEqual(opened.status_code, 200, opened.data)
+        self.assertEqual(opened.data["kind"], "assigned")
+        self.assertEqual(opened.data["customer_name"], "Walk-in Reviewer")
+        self.assertEqual(opened.data["name"], self.product.name)
+        self.assertTrue(review_request.opened_at)
+        self.assertEqual(submitted.status_code, 201, submitted.data)
+        self.assertEqual(review.reviewer_name, "Walk-in Reviewer")
+        self.assertEqual(review.product, self.product)
+        self.assertEqual(review.status, CustomerReview.Status.PENDING)
+        self.assertTrue(review_request.completed_at)
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(CustomerReview.objects.filter(review_request=review_request).count(), 1)
+
+    def test_review_request_status_updates_when_admin_marks_link_sent(self):
+        staff_client = self.create_review_staff_client()
+        customer_user = get_user_model().objects.create_user(
+            username="existing-review-customer",
+            email="existing-review@example.com",
+        )
+        customer = CustomerProfile.objects.create(
+            user=customer_user,
+            full_name="Existing Reviewer",
+            phone="+256700000008",
+        )
+        options = staff_client.get(
+            "/api/v1/staff/review-requests/options/",
+            {"search": "Existing Reviewer"},
+        )
+        self.assertEqual(options.status_code, 200, options.data)
+        self.assertEqual(options.data["customers"][0]["id"], customer.pk)
+        created = staff_client.post(
+            "/api/v1/staff/review-requests/",
+            {
+                "customer_id": customer.pk,
+                "target_type": "accommodation",
+                "target_id": self.lodge.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["target_type"], "lodge")
+        self.assertEqual(created.data["status"], "pending")
+        self.assertEqual(created.data["customer_name"], "Existing Reviewer")
+
+        sent = staff_client.post(
+            f"/api/v1/staff/review-requests/{created.data['id']}/sent/",
+            {},
+            format="json",
+        )
+        listing = staff_client.get("/api/v1/staff/review-requests/")
+
+        self.assertEqual(sent.status_code, 200, sent.data)
+        self.assertEqual(listing.data["results"][0]["status"], "sent")
 
     def test_recent_public_reviews_feed_includes_cottages_and_food_only(self):
         self.product.image_url = (

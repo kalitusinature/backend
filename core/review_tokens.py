@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
@@ -8,6 +10,7 @@ from .models import (
     LodgeReservation,
     Order,
     Product,
+    ReviewRequest,
 )
 
 _REVIEW_LINK_SALT = "core.customer-review-link"
@@ -43,6 +46,14 @@ def lodge_review_token(reservation):
         salt=_REVIEW_LINK_SALT,
         compress=True,
     )
+
+
+def new_review_request_token():
+    return secrets.token_urlsafe(32)
+
+
+def review_request_token_digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def review_page_url(token, *, rating=None):
@@ -173,6 +184,25 @@ def reservation_review_url(reservation):
 
 
 def resolve_review_link(token, *, for_update=False):
+    request_query = ReviewRequest.objects
+    if for_update:
+        request_query = request_query.select_for_update()
+    else:
+        request_query = request_query.select_related("product", "lodge")
+    review_request = request_query.filter(
+        token_digest=review_request_token_digest(token)
+    ).first()
+    if review_request:
+        target = review_request.lodge or review_request.product
+        return {
+            "kind": "assigned",
+            "target": target,
+            "review_request": review_request,
+            "review": CustomerReview.objects.filter(
+                review_request=review_request
+            ).first(),
+        }
+
     try:
         payload = signing.loads(token, salt=_REVIEW_LINK_SALT)
         if not isinstance(payload, dict):

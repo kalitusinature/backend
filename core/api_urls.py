@@ -122,6 +122,9 @@ from .review_api_views import (
     ReviewAccessView,
     StaffReviewDetail,
     StaffReviewList,
+    StaffReviewRequestListCreate,
+    StaffReviewRequestOptions,
+    StaffReviewRequestSent,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
 from .customer_directory_api_views import (
@@ -152,6 +155,21 @@ urlpatterns = [
         "staff/reviews/<int:pk>/",
         StaffReviewDetail.as_view(),
         name="staff_review_detail",
+    ),
+    path(
+        "staff/review-requests/options/",
+        StaffReviewRequestOptions.as_view(),
+        name="staff_review_request_options",
+    ),
+    path(
+        "staff/review-requests/",
+        StaffReviewRequestListCreate.as_view(),
+        name="staff_review_requests",
+    ),
+    path(
+        "staff/review-requests/<int:pk>/sent/",
+        StaffReviewRequestSent.as_view(),
+        name="staff_review_request_sent",
     ),
     path(
         "staff/customers/",
