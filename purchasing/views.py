@@ -27,6 +27,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.catalog_cache import invalidate_product_catalog_cache
 from core.models import Category, Order, OrderItem, Product
 from core.settings_audit import record_settings_change
 from core.staff_api_serializers import (
@@ -3076,6 +3077,19 @@ def save_inventory_recipe(request, recipe=None):
         )
     product_id = payload.get("product", recipe.product_id if recipe else None)
     product = get_object_or_404(ProductModel, pk=product_id)
+    stock_deduction_stage = str(
+        payload.get("stock_deduction_stage", product.stock_deduction_stage)
+    )
+    valid_stock_deduction_stages = {
+        value
+        for value, _ in ProductModel._meta.get_field(
+            "stock_deduction_stage"
+        ).choices
+    }
+    if stock_deduction_stage not in valid_stock_deduction_stages:
+        raise ValidationError(
+            {"stock_deduction_stage": "Choose a valid stock deduction stage."}
+        )
     if (
         product.product_type
         not in (ProductModel.ProductType.SELLABLE, ProductModel.ProductType.COMPOSITE)
@@ -3215,6 +3229,15 @@ def save_inventory_recipe(request, recipe=None):
             )
         recipe.ingredients.all().delete()
         RecipeIngredient.objects.bulk_create(new_ingredients)
+    if not recipe.ingredients.exists():
+        raise ValidationError({"ingredients": "Add at least one recipe ingredient."})
+
+    product.recipe_enabled = True
+    product.stock_deduction_stage = stock_deduction_stage
+    product.save(
+        update_fields=("recipe_enabled", "stock_deduction_stage", "updated_at")
+    )
+    transaction.on_commit(invalidate_product_catalog_cache)
 
     if is_new:
         version = 1

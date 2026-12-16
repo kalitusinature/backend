@@ -21,6 +21,7 @@ def deduct_order_inventory_once(order, actor, *, force_stage=False):
     if order.status not in (
         Order.Status.ACCEPTED,
         Order.Status.PREPARING,
+        Order.Status.READY,
         Order.Status.COMPLETED,
     ):
         return
@@ -33,7 +34,7 @@ def deduct_order_inventory_once(order, actor, *, force_stage=False):
     location = get_main_inventory_location()
     stage_status = {
         "confirmed": Order.Status.ACCEPTED,
-        "prepared": Order.Status.PREPARING,
+        "prepared": Order.Status.READY,
         "completed": Order.Status.COMPLETED,
     }
 

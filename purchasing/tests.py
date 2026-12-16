@@ -1357,6 +1357,41 @@ class InventoryRecipeManagementApiTests(TestCase):
         )
         self.assertEqual(invalid.status_code, 400, invalid.data)
 
+    def test_saving_recipe_enables_product_and_deducts_when_order_is_prepared(self):
+        self.product.recipe_enabled = False
+        self.product.stock_deduction_stage = "completed"
+        self.product.save(update_fields=("recipe_enabled", "stock_deduction_stage"))
+
+        saved = self.save_recipe(
+            self.recipe_payload(stock_deduction_stage="prepared")
+        )
+
+        self.assertEqual(saved.status_code, 201, saved.data)
+        self.product.refresh_from_db()
+        self.assertTrue(self.product.recipe_enabled)
+        self.assertEqual(self.product.stock_deduction_stage, "prepared")
+
+        order = self.create_order()
+        accepted = self.update_order(order, Order.Status.ACCEPTED)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        preparing = self.update_order(order, Order.Status.PREPARING)
+        self.assertEqual(preparing.status_code, 200, preparing.data)
+        self.assertEqual(
+            InventoryStockBalance.objects.get(
+                item=self.eggs, location=self.location
+            ).quantity_on_hand,
+            Decimal("500"),
+        )
+
+        ready = self.update_order(order, Order.Status.READY)
+        self.assertEqual(ready.status_code, 200, ready.data)
+        self.assertEqual(
+            InventoryStockBalance.objects.get(
+                item=self.eggs, location=self.location
+            ).quantity_on_hand,
+            Decimal("494"),
+        )
+
     def create_order(self):
         order = Order.objects.create(
             order_type=Order.OrderType.DINE_IN,

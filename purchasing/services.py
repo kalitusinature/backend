@@ -315,6 +315,7 @@ def record_recipe_cost_changes(
 def sync_recipe_availability_for_item(item):
     recipes = Recipe.objects.filter(
         is_active=True,
+        product__recipe_enabled=True,
         auto_unavailable_when_insufficient=True,
         ingredients__item=item,
     ).distinct().prefetch_related("ingredients__item")
