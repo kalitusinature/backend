@@ -192,10 +192,14 @@ def _send_with_resend_api(
     html_message: str | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
     from_email: str | None = None,
+    reply_to: str | None = None,
     cc_recipients: list[str] | None = None,
     bcc_recipients: list[str] | None = None,
     idempotency_key: str | None = None,
 ) -> bool:
+    sender = from_email or settings.DEFAULT_FROM_EMAIL
+    _, reply_address = parseaddr(reply_to or sender)
+    reply_address = reply_address.strip()
     resend_attachments = [
         {
             "filename": filename,
@@ -205,10 +209,11 @@ def _send_with_resend_api(
     ]
     payload = json.dumps(
         {
-            "from": from_email or settings.DEFAULT_FROM_EMAIL,
+            "from": sender,
             "to": recipients,
             **({"cc": cc_recipients} if cc_recipients else {}),
             **({"bcc": bcc_recipients} if bcc_recipients else {}),
+            **({"reply_to": reply_address} if reply_address else {}),
             "subject": subject,
             "text": message,
             **({"html": html_message} if html_message else {}),
@@ -344,18 +349,23 @@ def _send_email(
                 from_email,
                 recipients,
             )
+            _, reply_address = parseaddr(from_email)
+            if reply_address:
+                email.reply_to = [reply_address]
             if html_message:
                 email.attach_alternative(html_message, "text/html")
             for filename, content, content_type in attachments or []:
                 email.attach(filename, content, content_type)
             sent = email.send(fail_silently=False)
         else:
+            _, reply_address = parseaddr(from_email)
             sent = send_mail(
                 subject,
                 message,
                 from_email,
                 recipients,
                 fail_silently=False,
+                reply_to=[reply_address] if reply_address else None,
             )
     except (OSError, smtplib.SMTPException) as error:
         logger.error(

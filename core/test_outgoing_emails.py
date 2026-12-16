@@ -382,6 +382,7 @@ class ResendOutgoingEmailPayloadTests(TestCase):
         payload = json.loads(request.data.decode("utf-8"))
         self.assertTrue(succeeded)
         self.assertEqual(payload["from"], "Kalitusi Nature Resort <info@kalitusi.com>")
+        self.assertEqual(payload["reply_to"], "info@kalitusi.com")
         self.assertEqual(payload["cc"], ["cc@example.com"])
         self.assertEqual(payload["bcc"], ["bcc@example.com"])
         self.assertEqual(request.get_header("Idempotency-key"), "resend-payload-key-01")
