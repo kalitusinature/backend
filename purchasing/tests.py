@@ -1322,6 +1322,52 @@ class InventoryRecipeManagementApiTests(TestCase):
         self.assertEqual(selected.status_code, 200, selected.data)
         self.assertEqual([row["id"] for row in selected.data], [self.chapatti.pk])
 
+    def test_ingredient_creation_posts_opening_quantity_and_unit_cost(self):
+        response = self.client.post(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {
+                "name": "Butter",
+                "category": "Dairy",
+                "item_type": "stock",
+                "unit_of_measure": "kg",
+                "opening_quantity": "3.500",
+                "opening_unit_cost_ugx": "1250.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        item = PurchasingItem.objects.get(pk=response.data["id"])
+        balance = InventoryStockBalance.objects.get(item=item, location=self.location)
+        movement = InventoryStockMovement.objects.get(item=item)
+        self.assertEqual(item.quantity_on_hand, Decimal("3.500"))
+        self.assertEqual(item.average_unit_cost_ugx, Decimal("1250.00"))
+        self.assertEqual(balance.quantity_on_hand, Decimal("3.500"))
+        self.assertEqual(
+            movement.movement_type,
+            InventoryStockMovement.MovementType.OPENING,
+        )
+        self.assertEqual(movement.unit_cost_ugx, Decimal("1250.00"))
+
+    def test_ingredient_creation_rejects_invalid_opening_quantity(self):
+        response = self.client.post(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {
+                "name": "Invalid Opening Stock",
+                "category": "Dairy",
+                "item_type": "stock",
+                "unit_of_measure": "kg",
+                "opening_quantity": "0",
+                "opening_unit_cost_ugx": "1250.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(
+            PurchasingItem.objects.filter(name="Invalid Opening Stock").exists()
+        )
+
     def test_recipe_cost_history_dashboard_and_validation_use_inventory_records(self):
         response = self.save_recipe()
         self.assertEqual(response.status_code, 201, response.data)

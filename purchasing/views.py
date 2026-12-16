@@ -19,7 +19,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
-from rest_framework import status
+from rest_framework import serializers, status
 from core.authentication import StaffTokenAuthentication
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -100,6 +100,7 @@ from .services import (
     confirm_goods_receipt,
     decide_purchase_order,
     generate_purchasing_item_sku,
+    get_main_inventory_location,
     mark_purchase_order_ordered,
     post_purchase_return,
     post_supplier_invoice,
@@ -3431,6 +3432,28 @@ class InventoryRecipeDashboard(PurchasingAPIView):
         )
 
 
+class IngredientOpeningStockSerializer(serializers.Serializer):
+    opening_quantity = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        min_value=Decimal("0.001"),
+        required=False,
+    )
+    opening_unit_cost_ugx = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        required=False,
+    )
+
+    def validate(self, attrs):
+        if ("opening_quantity" in attrs) != ("opening_unit_cost_ugx" in attrs):
+            raise serializers.ValidationError(
+                "Opening quantity and unit cost must be provided together."
+            )
+        return attrs
+
+
 class InventoryRecipeIngredients(PurchasingAPIView):
     roles_by_method = {"POST": (MANAGER, PROCUREMENT, STOREKEEPER)}
 
@@ -3576,6 +3599,8 @@ class InventoryRecipeIngredients(PurchasingAPIView):
 
     @transaction.atomic
     def post(self, request):
+        opening_stock = IngredientOpeningStockSerializer(data=request.data)
+        opening_stock.is_valid(raise_exception=True)
         name = str(request.data.get("name", "")).strip()
         if not name:
             raise ValidationError({"name": "Ingredient name is required."})
@@ -3597,6 +3622,23 @@ class InventoryRecipeIngredients(PurchasingAPIView):
         serializer = PurchasingItemSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         item = serializer.save()
+        if opening_stock.validated_data:
+            location = get_main_inventory_location()
+            post_inventory_movement(
+                item=item,
+                location=location,
+                movement_type=InventoryStockMovement.MovementType.OPENING,
+                quantity_in=opening_stock.validated_data["opening_quantity"],
+                unit_cost_ugx=opening_stock.validated_data[
+                    "opening_unit_cost_ugx"
+                ],
+                reason="Opening stock on ingredient creation",
+                actor=request.user,
+                approved_by=request.user,
+                source_type="ingredient_creation",
+                source_id=str(item.pk),
+            )
+            item.refresh_from_db()
         audit(
             request.user,
             "purchasing_item",
