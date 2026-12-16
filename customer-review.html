@@ -169,7 +169,7 @@
                     }
                     function updateRatingStars(rating){
                         ratingStars.querySelectorAll('label').forEach(function(label,index){
-                            label.classList.toggle('active',index&lt;Number(rating));
+                            label.classList.toggle('active',Number(rating)>index);
                         });
                     }
                     function setPublicFields(enabled){
@@ -189,10 +189,12 @@
                         });
                     }
                     function makeSubmissionKey(){
-                        if(window.crypto&amp;&amp;window.crypto.randomUUID)return window.crypto.randomUUID();
+                        if(window.crypto){
+                            if(window.crypto.randomUUID)return window.crypto.randomUUID();
+                        }
                         return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(character){
                             var random=Math.random()*16|0;
-                            return (character==='x'?random:(random&amp;3|8)).toString(16);
+                            return (character==='x'?random:(random%4+8)).toString(16);
                         });
                     }
                     function renderReviews(reviews){
@@ -237,6 +239,34 @@
                             list.appendChild(item);
                         });
                     }
+                    async function loadPublicReviewForm(){
+                        title.textContent='Share your experience';
+                        eyebrow.textContent='CUSTOMER REVIEWS';
+                        intro.textContent='Choose a product and tell us what you think. Your review will be checked by our team before it appears publicly.';
+                        showStatus('Loading products…');
+                        try{
+                            var response=await fetch(apiBase+'/products/',{headers:{Accept:'application/json'}});
+                            var products=await response.json();
+                            if(!response.ok)throw new Error(products.detail||'Could not load products.');
+                            if(!Array.isArray(products))throw new Error('The product service returned invalid data.');
+                            productSelect.replaceChildren(new Option('Choose a product',''));
+                            products.forEach(function(product){
+                                if(!Number.isInteger(product.id)||typeof product.name!=='string')return;
+                                productSelect.add(new Option(product.name,String(product.id)));
+                            });
+                            if(!productSelect.options.length||productSelect.options.length===1){
+                                showStatus('There are no products available for review right now.',true);
+                                return;
+                            }
+                            setPublicFields(true);
+                            submissionKeyInput.value=makeSubmissionKey();
+                            form.hidden=false;
+                            showStatus('Your review will remain private until an administrator publishes it.');
+                        }catch(error){
+                            form.hidden=true;
+                            showStatus(error.message||'Could not load products. Please try again later.',true);
+                        }
+                    }
                     async function loadReviewLink(){
                         setPublicFields(false);
                         if(!token){
@@ -277,34 +307,6 @@
                                     document.getElementById('cjReviewRating'+initialRating).checked=true;
                                     ratingValue.textContent=initialRating+' out of 5 stars';
                                     updateRatingStars(initialRating);
-                                }
-                            }
-                            async function loadPublicReviewForm(){
-                                title.textContent='Share your experience';
-                                eyebrow.textContent='CUSTOMER REVIEWS';
-                                intro.textContent='Choose a product and tell us what you think. Your review will be checked by our team before it appears publicly.';
-                                showStatus('Loading products…');
-                                try{
-                                    var response=await fetch(apiBase+'/products/',{headers:{Accept:'application/json'}});
-                                    var products=await response.json();
-                                    if(!response.ok)throw new Error(products.detail||'Could not load products.');
-                                    if(!Array.isArray(products))throw new Error('The product service returned invalid data.');
-                                    productSelect.replaceChildren(new Option('Choose a product',''));
-                                    products.forEach(function(product){
-                                        if(!Number.isInteger(product.id)||typeof product.name!=='string')return;
-                                        productSelect.add(new Option(product.name,String(product.id)));
-                                    });
-                                    if(!productSelect.options.length||productSelect.options.length===1){
-                                        showStatus('There are no products available for review right now.',true);
-                                        return;
-                                    }
-                                    setPublicFields(true);
-                                    submissionKeyInput.value=makeSubmissionKey();
-                                    form.hidden=false;
-                                    showStatus('Your review will remain private until an administrator publishes it.');
-                                }catch(error){
-                                    form.hidden=true;
-                                    showStatus(error.message||'Could not load products. Please try again later.',true);
                                 }
                             }
                             if(!data.can_review)showStatus('A review has already been submitted for this completed visit.');
