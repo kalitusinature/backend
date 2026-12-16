@@ -1301,6 +1301,27 @@ class InventoryRecipeManagementApiTests(TestCase):
             format="json",
         )
 
+    def test_ingredient_picker_is_lightweight_and_searchable(self):
+        response = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {"picker": "true", "q": "Egg"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], self.eggs.pk)
+        self.assertEqual(
+            set(response.data[0]),
+            {"id", "name", "sku", "category", "quantity", "unit", "status"},
+        )
+
+        selected = self.client.get(
+            "/api/v1/staff/purchasing/inventory/recipes/ingredients/",
+            {"picker": "true", "ids": str(self.chapatti.pk)},
+        )
+        self.assertEqual(selected.status_code, 200, selected.data)
+        self.assertEqual([row["id"] for row in selected.data], [self.chapatti.pk])
+
     def test_recipe_cost_history_dashboard_and_validation_use_inventory_records(self):
         response = self.save_recipe()
         self.assertEqual(response.status_code, 201, response.data)

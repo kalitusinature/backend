@@ -3448,6 +3448,50 @@ class InventoryRecipeIngredients(PurchasingAPIView):
         category = request.query_params.get("category")
         if category:
             items = items.filter(category__iexact=category)
+        if request.query_params.get("picker") == "true":
+            raw_ids = request.query_params.get("ids", "").strip()
+            if raw_ids:
+                try:
+                    item_ids = [int(value) for value in raw_ids.split(",")]
+                except ValueError as error:
+                    raise ValidationError(
+                        {"ids": "Provide comma-separated inventory item IDs."}
+                    ) from error
+                if any(item_id < 1 for item_id in item_ids):
+                    raise ValidationError({"ids": "Inventory item IDs must be positive."})
+                items = items.filter(pk__in=item_ids)
+            picker_rows = items.order_by("name", "pk").values(
+                "id",
+                "name",
+                "sku",
+                "category",
+                "quantity_on_hand",
+                "unit_of_measure",
+                "reorder_level",
+            )
+            if not raw_ids:
+                picker_rows = picker_rows[:100]
+            return Response(
+                [
+                    {
+                        "id": row["id"],
+                        "name": row["name"],
+                        "sku": row["sku"] or "",
+                        "category": row["category"],
+                        "quantity": str(row["quantity_on_hand"]),
+                        "unit": row["unit_of_measure"],
+                        "status": (
+                            "out"
+                            if row["quantity_on_hand"] <= 0
+                            else "low"
+                            if row["reorder_level"] > 0
+                            and row["quantity_on_hand"] <= row["reorder_level"]
+                            else "in"
+                        ),
+                    }
+                    for row in picker_rows
+                ]
+            )
         rows = []
         for item in items:
             latest_supplier_movement = item.inventory_movements.filter(
