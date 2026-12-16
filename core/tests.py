@@ -5964,6 +5964,7 @@ class CustomerReviewApiTests(TestCase):
             ),
             rating=5,
             comment="A lovely breakfast.",
+            status=CustomerReview.Status.PUBLISHED,
         )
         reservation = self.create_completed_stay(paid=False)
         CustomerReview.objects.create(
@@ -5972,6 +5973,7 @@ class CustomerReviewApiTests(TestCase):
             reviewer_name="Stay Guest",
             rating=4,
             comment="A peaceful cottage.",
+            status=CustomerReview.Status.PUBLISHED,
         )
         farm_order = self.create_completed_order(self.other_product)
         farm_order.order_type = Order.OrderType.FARM_SALE
@@ -5982,12 +5984,15 @@ class CustomerReviewApiTests(TestCase):
             reviewer_name="Farm Guest",
             rating=3,
             comment="Fresh produce.",
+            status=CustomerReview.Status.PUBLISHED,
         )
 
         response = self.client.get("/api/v1/reviews/recent/")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["reviews"]), 2)
+        self.assertEqual(response.data["review_count"], 2)
+        self.assertEqual(response.data["average_rating"], 4.5)
         reviews_by_type = {
             review["target_type"]: review for review in response.data["reviews"]
         }
@@ -6044,6 +6049,8 @@ class CustomerReviewApiTests(TestCase):
             payload,
             format="json",
         )
+        review = CustomerReview.objects.get(order=order)
+        self.assertEqual(review.status, CustomerReview.Status.PENDING)
         list_response = self.client.get(
             f"/api/v1/products/{self.product.slug}/reviews/"
         )
@@ -6055,12 +6062,27 @@ class CustomerReviewApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["reviewer_name"], "Review Guest")
         self.assertEqual(duplicate_response.status_code, 400)
+        self.assertEqual(list_response.data["review_count"], 0)
+        self.assertIsNone(list_response.data["average_rating"])
+        self.assertFalse(list_response.data["reviews"])
+        rated_product = next(
+            item for item in product_response.data if item["slug"] == self.product.slug
+        )
+        self.assertEqual(rated_product["review_count"], 0)
+
+        review.status = CustomerReview.Status.PUBLISHED
+        review.save(update_fields=["status"])
+        list_response = self.client.get(
+            f"/api/v1/products/{self.product.slug}/reviews/"
+        )
+        product_response = self.client.get("/api/v1/products/")
         self.assertEqual(list_response.data["review_count"], 1)
         self.assertEqual(list_response.data["average_rating"], 5.0)
         rated_product = next(
             item for item in product_response.data if item["slug"] == self.product.slug
         )
         self.assertEqual(rated_product["review_count"], 1)
+        self.assertEqual(rated_product["average_rating"], 5.0)
         self.assertEqual(order_response.status_code, 200)
         self.assertEqual(len(order_response.data["review_links"]), 1)
         self.assertTrue(
@@ -6069,6 +6091,172 @@ class CustomerReviewApiTests(TestCase):
             )
         )
         self.assertEqual(CustomerReview.objects.count(), 1)
+
+    def test_public_review_submission_is_pending_and_duplicate_safe(self):
+        payload = {
+            "product": self.product.pk,
+            "reviewer_name": "Public Guest",
+            "email": "public@example.com",
+            "rating": 4,
+            "comment": "A lovely product.",
+            "submission_key": str(uuid.uuid4()),
+        }
+
+        response = self.client.post(
+            "/api/v1/reviews/submissions/",
+            payload,
+            format="json",
+        )
+        duplicate = self.client.post(
+            "/api/v1/reviews/submissions/",
+            payload,
+            format="json",
+        )
+        public_reviews = self.client.get(
+            f"/api/v1/products/{self.product.slug}/reviews/"
+        )
+        product_list = self.client.get("/api/v1/products/")
+        homepage_reviews = self.client.get("/api/v1/reviews/recent/")
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], CustomerReview.Status.PENDING)
+        self.assertNotIn("email", response.data)
+        self.assertEqual(duplicate.status_code, 200, duplicate.data)
+        self.assertEqual(CustomerReview.objects.filter(product=self.product).count(), 1)
+        self.assertEqual(public_reviews.data["review_count"], 0)
+        self.assertFalse(public_reviews.data["reviews"])
+        listed_product = next(
+            item for item in product_list.data if item["slug"] == self.product.slug
+        )
+        self.assertEqual(listed_product["review_count"], 0)
+        self.assertNotIn(
+            "Public Guest",
+            [review["reviewer_name"] for review in homepage_reviews.data["reviews"]],
+        )
+
+    def test_public_review_submission_validates_honeypot_rating_and_product(self):
+        base_payload = {
+            "product": self.product.pk,
+            "reviewer_name": "Public Guest",
+            "rating": 5,
+            "comment": "A lovely product.",
+            "submission_key": str(uuid.uuid4()),
+        }
+        bot_submission = self.client.post(
+            "/api/v1/reviews/submissions/",
+            {**base_payload, "website": "spam.example"},
+            format="json",
+        )
+        invalid_rating = self.client.post(
+            "/api/v1/reviews/submissions/",
+            {**base_payload, "submission_key": str(uuid.uuid4()), "rating": 6},
+            format="json",
+        )
+        invalid_product = self.client.post(
+            "/api/v1/reviews/submissions/",
+            {
+                **base_payload,
+                "submission_key": str(uuid.uuid4()),
+                "product": 999999,
+            },
+            format="json",
+        )
+
+        self.assertEqual(bot_submission.status_code, 400)
+        self.assertEqual(invalid_rating.status_code, 400)
+        self.assertEqual(invalid_product.status_code, 400)
+        self.assertFalse(CustomerReview.objects.exists())
+
+    def test_staff_can_moderate_reviews_and_only_published_reviews_are_public(self):
+        review = CustomerReview.objects.create(
+            product=self.product,
+            reviewer_name="Moderation Guest",
+            email="moderation@example.com",
+            rating=4,
+            comment="Please review this submission.",
+        )
+        staff_user = get_user_model().objects.create_user(
+            username="reviews-manager",
+            password="reviews-manager-password",
+            is_staff=True,
+        )
+        manager_role = Group.objects.get(name="Manager")
+        staff_user.groups.add(manager_role)
+        StaffRolePageGrant.objects.get_or_create(
+            group=manager_role,
+            page_id="reviews",
+        )
+        staff_client = APIClient()
+        staff_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=staff_user).key}"
+            )
+        )
+        unauthorized_user = get_user_model().objects.create_user(
+            username="reviews-unauthorized",
+            password="reviews-unauthorized-password",
+            is_staff=True,
+        )
+        unauthorized_client = APIClient()
+        unauthorized_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=unauthorized_user).key}"
+            )
+        )
+
+        denied = unauthorized_client.get("/api/v1/staff/reviews/")
+        listing = staff_client.get(
+            "/api/v1/staff/reviews/",
+            {
+                "product": self.product.pk,
+                "rating": 4,
+                "status": "pending",
+                "search": "Moderation Guest",
+            },
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(listing.status_code, 200, listing.data)
+        self.assertEqual(listing.data["count"], 1)
+        self.assertEqual(listing.data["results"][0]["email"], "moderation@example.com")
+        self.assertEqual(listing.data["stats"]["pending"], 1)
+        self.assertEqual(
+            listing.data["review_url"],
+            "https://www.kalitusi.com/customer-review",
+        )
+
+        published = staff_client.patch(
+            f"/api/v1/staff/reviews/{review.pk}/",
+            {"status": CustomerReview.Status.PUBLISHED},
+            format="json",
+        )
+        public_reviews = self.client.get(
+            f"/api/v1/products/{self.product.slug}/reviews/"
+        )
+        self.assertEqual(published.status_code, 200, published.data)
+        self.assertEqual(public_reviews.data["review_count"], 1)
+        self.assertNotIn("email", public_reviews.data["reviews"][0])
+
+        hidden = staff_client.patch(
+            f"/api/v1/staff/reviews/{review.pk}/",
+            {"status": CustomerReview.Status.HIDDEN},
+            format="json",
+        )
+        public_reviews = self.client.get(
+            f"/api/v1/products/{self.product.slug}/reviews/"
+        )
+        self.assertEqual(hidden.status_code, 200, hidden.data)
+        self.assertTrue(CustomerReview.objects.filter(pk=review.pk).exists())
+        self.assertEqual(public_reviews.data["review_count"], 0)
+
+        restored = staff_client.patch(
+            f"/api/v1/staff/reviews/{review.pk}/",
+            {"status": CustomerReview.Status.PUBLISHED},
+            format="json",
+        )
+        deleted = staff_client.delete(f"/api/v1/staff/reviews/{review.pk}/")
+        self.assertEqual(restored.status_code, 200, restored.data)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertFalse(CustomerReview.objects.filter(pk=review.pk).exists())
 
     def test_guest_photo_upload_requires_consent_and_is_saved(self):
         order = self.create_completed_order(self.product)
@@ -6208,6 +6396,18 @@ class CustomerReviewApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["reviewer_name"], "Cottage Guest")
         self.assertEqual(duplicate_response.status_code, 400)
+        self.assertEqual(list_response.data["review_count"], 0)
+        self.assertFalse(list_response.data["reviews"])
+        rated_lodge = next(
+            item for item in lodge_response.data if item["slug"] == self.lodge.slug
+        )
+        self.assertEqual(rated_lodge["review_count"], 0)
+
+        CustomerReview.objects.filter(reservation=reservation).update(
+            status=CustomerReview.Status.PUBLISHED,
+        )
+        list_response = self.client.get(f"/api/v1/lodges/{self.lodge.slug}/reviews/")
+        lodge_response = self.client.get("/api/v1/lodges/")
         self.assertEqual(list_response.data["review_count"], 1)
         rated_lodge = next(
             item for item in lodge_response.data if item["slug"] == self.lodge.slug

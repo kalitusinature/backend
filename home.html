@@ -217,6 +217,7 @@
             .cj-home-reviews-eyebrow{color:#548267;font-size:11px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase}
             .cj-home-reviews-heading h2{margin:8px 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:clamp(28px,4vw,40px);line-height:1.15}
             .cj-home-reviews-heading p{margin:0;color:#6d7f74;font-size:15px;line-height:1.65}
+            .cj-home-reviews-summary{margin:11px 0 0;color:#a86f25;font-size:13px;font-weight:750}
             .cj-home-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
             .cj-home-review-card{display:flex;min-width:0;min-height:220px;flex-direction:column;padding:22px;border:1px solid #e1e9e3;border-radius:16px;background:#fff;box-shadow:0 10px 28px rgba(32,59,48,.06)}
             .cj-home-review-target-image{width:100%;aspect-ratio:16/9;margin-bottom:16px;border-radius:10px;object-fit:cover;background:#edf2ee}
@@ -238,6 +239,7 @@
                 <span class="cj-home-reviews-eyebrow">Guest voices</span>
                 <h2 id="cjHomeReviewsTitle">Stories from our guests</h2>
                 <p>Real words from guests who have stayed in our cottages and enjoyed our food.</p>
+                <p class="cj-home-reviews-summary" id="cjHomeReviewsSummary" role="status">Loading published review rating…</p>
             </header>
             <div class="cj-home-review-grid" id="cjHomeReviewGrid" aria-live="polite"></div>
             <p class="cj-home-reviews-status" id="cjHomeReviewsStatus" role="status">Loading recent reviews…</p>
@@ -246,7 +248,8 @@
             (function(){
                 var grid=document.getElementById('cjHomeReviewGrid');
                 var status=document.getElementById('cjHomeReviewsStatus');
-                if(!grid||!status)return;
+                var summary=document.getElementById('cjHomeReviewsSummary');
+                if(!grid||!status||!summary)return;
                 var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
                 function makeReviewCard(review){
                     var article=document.createElement('article');
@@ -312,6 +315,10 @@
                     })
                     .then(function(data){
                         var reviews=Array.isArray(data.reviews)?data.reviews:[];
+                        var reviewCount=Number(data.review_count)||0;
+                        summary.textContent=reviewCount
+                            ?'★ '+Number(data.average_rating).toFixed(1)+' average rating · '+reviewCount+' published review'+(reviewCount===1?'':'s')
+                            :'No published reviews yet.';
                         grid.replaceChildren();
                         reviews.forEach(function(review){
                             if(typeof review.reviewer_name!=='string'||typeof review.comment!=='string')return;
@@ -326,6 +333,7 @@
                     })
                     .catch(function(){
                         grid.replaceChildren();
+                        summary.textContent='Published review ratings are temporarily unavailable.';
                         status.textContent='Guest reviews are temporarily unavailable. Please check back soon.';
                     });
             })();

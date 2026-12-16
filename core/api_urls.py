@@ -117,8 +117,11 @@ from .support_api_views import StaffSupportTicketList, SupportTicketCreate
 from .review_api_views import (
     LodgeReviewListCreate,
     ProductReviewListCreate,
+    PublicReviewSubmission,
     RecentPublicReviews,
     ReviewAccessView,
+    StaffReviewDetail,
+    StaffReviewList,
 )
 from .service_inquiry_api_views import ServiceInquiryCreate, StaffServiceInquiryList
 from .customer_directory_api_views import (
@@ -144,6 +147,12 @@ from .outgoing_email_api_views import (
 )
 
 urlpatterns = [
+    path("staff/reviews/", StaffReviewList.as_view(), name="staff_reviews"),
+    path(
+        "staff/reviews/<int:pk>/",
+        StaffReviewDetail.as_view(),
+        name="staff_review_detail",
+    ),
     path(
         "staff/customers/",
         StaffCustomerDirectory.as_view(),
@@ -381,6 +390,11 @@ urlpatterns = [
         name="api_lodge_reviews",
     ),
     path("reviews/recent/", RecentPublicReviews.as_view(), name="api_recent_reviews"),
+    path(
+        "reviews/submissions/",
+        PublicReviewSubmission.as_view(),
+        name="api_review_submission",
+    ),
     path("reviews/access/", ReviewAccessView.as_view(), name="api_review_access"),
     path(
         "lodges/<slug:slug>/availability/",

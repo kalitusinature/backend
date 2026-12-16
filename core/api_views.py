@@ -251,8 +251,15 @@ class ProductList(generics.ListAPIView):
                 Prefetch("categories", queryset=visible_categories)
             )
             .annotate(
-                review_count=Count("reviews", distinct=True),
-                average_rating=Avg("reviews__rating"),
+                review_count=Count(
+                    "reviews",
+                    filter=Q(reviews__status="published"),
+                    distinct=True,
+                ),
+                average_rating=Avg(
+                    "reviews__rating",
+                    filter=Q(reviews__status="published"),
+                ),
             )
             .distinct()
         )
@@ -400,8 +407,15 @@ class OdooMenuFeed(APIView):
                 Prefetch("inventory_recipe", queryset=recipes),
             )
             .annotate(
-                review_count=Count("reviews", distinct=True),
-                average_rating=Avg("reviews__rating"),
+                review_count=Count(
+                    "reviews",
+                    filter=Q(reviews__status="published"),
+                    distinct=True,
+                ),
+                average_rating=Avg(
+                    "reviews__rating",
+                    filter=Q(reviews__status="published"),
+                ),
             )
             .distinct()
             .order_by("sort_order", "name", "id")
@@ -537,8 +551,14 @@ class LodgeList(generics.ListAPIView):
 
     def get_queryset(self):
         queryset = Lodge.objects.filter(is_active=True).prefetch_related("images").annotate(
-            review_count=Count("reviews"),
-            average_rating=Avg("reviews__rating"),
+            review_count=Count(
+                "reviews",
+                filter=Q(reviews__status="published"),
+            ),
+            average_rating=Avg(
+                "reviews__rating",
+                filter=Q(reviews__status="published"),
+            ),
         )
         check_in_value = self.request.query_params.get("check_in")
         check_out_value = self.request.query_params.get("check_out")

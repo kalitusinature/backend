@@ -39,6 +39,8 @@
                 .cj-review-rating-stars input:focus-visible+label{outline:2px solid #008b92;outline-offset:2px;border-radius:4px}
                 .cj-review-rating-value{min-height:18px;color:#65756e;font-size:12px}
                 .cj-review-field textarea{min-height:110px;resize:vertical}
+                .cj-review-field input,.cj-review-field select{width:100%;min-height:44px;padding:10px;border:1px solid #dfe4e1;border-radius:7px;color:#203b38;background:#fff;font:inherit}
+                .cj-review-honeypot{position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden}
                 .cj-review-submit{min-height:46px;padding:0 18px;border:0;border-radius:7px;background:#008b92;color:#fff;font-weight:800;cursor:pointer}
                 .cj-review-submit:disabled{opacity:.6;cursor:wait}
                 .cj-review-back{display:inline-block;margin-top:22px;color:#007a80;font-weight:700;text-decoration:none}
@@ -48,13 +50,29 @@
                 <t t-call="website.cj_header"/>
                 <div class="cj-review-container">
                     <section class="cj-review-card" aria-labelledby="cjReviewTitle">
-                        <span class="cj-review-eyebrow">VERIFIED CUSTOMER REVIEW</span>
+                        <span class="cj-review-eyebrow" id="cjReviewEyebrow">VERIFIED CUSTOMER REVIEW</span>
                         <h1 id="cjReviewTitle">Share your experience</h1>
                         <p class="cj-review-copy" id="cjReviewIntro">This private review link is checking your completed visit.</p>
                         <p class="cj-review-status" id="cjReviewStatus" role="status" aria-live="polite">Checking your review link…</p>
                         <div class="cj-review-list" id="cjReviewList"></div>
                         <form class="cj-review-form" id="cjReviewForm" hidden="hidden">
                             <h2>Rate your experience</h2>
+                            <label class="cj-review-field" id="cjReviewProductField" hidden="hidden">Product
+                                <select id="cjReviewProduct" name="product" required="required" disabled="disabled">
+                                    <option value="">Choose a product</option>
+                                </select>
+                            </label>
+                            <label class="cj-review-field" id="cjReviewNameField" hidden="hidden">Your name
+                                <input id="cjReviewName" name="reviewer_name" type="text" maxlength="120" autocomplete="name" required="required" disabled="disabled"/>
+                            </label>
+                            <label class="cj-review-field" id="cjReviewEmailField" hidden="hidden">Email address (optional)
+                                <input id="cjReviewEmail" name="email" type="email" maxlength="254" autocomplete="email" disabled="disabled"/>
+                            </label>
+                            <div class="cj-review-honeypot" aria-hidden="true">
+                                <label for="cjReviewWebsite">Leave this field empty</label>
+                                <input id="cjReviewWebsite" name="website" type="text" tabindex="-1" autocomplete="off" disabled="disabled"/>
+                            </div>
+                            <input id="cjReviewSubmissionKey" name="submission_key" type="hidden" disabled="disabled"/>
                             <fieldset class="cj-review-rating">
                                 <legend>Rating</legend>
                                 <div class="cj-review-rating-stars" role="radiogroup" aria-label="Rating from 1 to 5 stars">
@@ -74,17 +92,19 @@
                             <label class="cj-review-field">Your review
                                 <textarea name="comment" maxlength="2000" required="required"></textarea>
                             </label>
-                            <label class="cj-review-field">Profile photo (optional)
-                                <input name="image_file" type="file" accept="image/png,image/jpeg,image/webp"/>
-                            </label>
-                            <p class="cj-review-copy">PNG, JPEG, or WebP up to 10 MB. Your photo is public only if you check the consent box.</p>
-                            <div class="cj-review-photo-preview" id="cjReviewPhotoPreview" hidden="hidden">
-                                <img id="cjReviewPhotoPreviewImage" alt="Profile photo preview"/>
+                            <div id="cjReviewPhotoFields">
+                                <label class="cj-review-field">Profile photo (optional)
+                                    <input name="image_file" type="file" accept="image/png,image/jpeg,image/webp"/>
+                                </label>
+                                <p class="cj-review-copy">PNG, JPEG, or WebP up to 10 MB. Your photo is public only if you check the consent box.</p>
+                                <div class="cj-review-photo-preview" id="cjReviewPhotoPreview" hidden="hidden">
+                                    <img id="cjReviewPhotoPreviewImage" alt="Profile photo preview"/>
+                                </div>
+                                <label class="cj-review-photo-consent">
+                                    <input name="photo_consent" type="checkbox" value="true"/>
+                                    <span>I agree to display this photo publicly alongside my review.</span>
+                                </label>
                             </div>
-                            <label class="cj-review-photo-consent">
-                                <input name="photo_consent" type="checkbox" value="true"/>
-                                <span>I agree to display this photo publicly alongside my review.</span>
-                            </label>
                             <p class="cj-review-status" id="cjReviewFormStatus" role="status" aria-live="polite"></p>
                             <button class="cj-review-submit" type="submit">Submit review</button>
                         </form>
@@ -107,6 +127,7 @@
                     var query=new URLSearchParams(window.location.search);
                     var token=query.get('token')||'';
                     var initialRating=query.get('rating')||'';
+                    var eyebrow=document.getElementById('cjReviewEyebrow');
                     var title=document.getElementById('cjReviewTitle');
                     var intro=document.getElementById('cjReviewIntro');
                     var status=document.getElementById('cjReviewStatus');
@@ -118,6 +139,15 @@
                     var photoInput=form.elements.image_file;
                     var photoPreview=document.getElementById('cjReviewPhotoPreview');
                     var photoPreviewImage=document.getElementById('cjReviewPhotoPreviewImage');
+                    var productField=document.getElementById('cjReviewProductField');
+                    var nameField=document.getElementById('cjReviewNameField');
+                    var emailField=document.getElementById('cjReviewEmailField');
+                    var productSelect=document.getElementById('cjReviewProduct');
+                    var reviewerNameInput=document.getElementById('cjReviewName');
+                    var reviewerEmailInput=document.getElementById('cjReviewEmail');
+                    var websiteInput=document.getElementById('cjReviewWebsite');
+                    var submissionKeyInput=document.getElementById('cjReviewSubmissionKey');
+                    var photoFields=document.getElementById('cjReviewPhotoFields');
                     var photoPreviewUrl='';
 
                     function showStatus(message,isError){
@@ -126,7 +156,30 @@
                     }
                     function updateRatingStars(rating){
                         ratingStars.querySelectorAll('label').forEach(function(label,index){
-                            label.classList.toggle('active',index<Number(rating));
+                            label.classList.toggle('active',index&lt;Number(rating));
+                        });
+                    }
+                    function setPublicFields(enabled){
+                        productField.hidden=!enabled;
+                        nameField.hidden=!enabled;
+                        emailField.hidden=!enabled;
+                        productSelect.disabled=!enabled;
+                        productSelect.required=enabled;
+                        reviewerNameInput.disabled=!enabled;
+                        reviewerNameInput.required=enabled;
+                        reviewerEmailInput.disabled=!enabled;
+                        websiteInput.disabled=!enabled;
+                        submissionKeyInput.disabled=!enabled;
+                        photoFields.hidden=enabled;
+                        photoFields.querySelectorAll('input').forEach(function(input){
+                            input.disabled=enabled;
+                        });
+                    }
+                    function makeSubmissionKey(){
+                        if(window.crypto&amp;&amp;window.crypto.randomUUID)return window.crypto.randomUUID();
+                        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(character){
+                            var random=Math.random()*16|0;
+                            return (character==='x'?random:(random&amp;3|8)).toString(16);
                         });
                     }
                     function renderReviews(reviews){
@@ -172,8 +225,9 @@
                         });
                     }
                     async function loadReviewLink(){
+                        setPublicFields(false);
                         if(!token){
-                            showStatus('This review link is missing or invalid.',true);
+                            await loadPublicReviewForm();
                             return;
                         }
                         try{
@@ -181,6 +235,7 @@
                             var data=await response.json();
                             if(!response.ok)throw new Error(data.detail||'This review link is invalid or no longer eligible.');
                             title.textContent='Review '+data.name;
+                            eyebrow.textContent='VERIFIED CUSTOMER REVIEW';
                             intro.textContent=data.kind==='product'
                                 ?'Thank you for your completed and paid order. Share feedback on this item.'
                                 :'Thank you for your checked-out stay. Share feedback on this cottage.';
@@ -196,6 +251,34 @@
                                     document.getElementById('cjReviewRating'+initialRating).checked=true;
                                     ratingValue.textContent=initialRating+' out of 5 stars';
                                     updateRatingStars(initialRating);
+                                }
+                            }
+                            async function loadPublicReviewForm(){
+                                title.textContent='Share your experience';
+                                eyebrow.textContent='CUSTOMER REVIEWS';
+                                intro.textContent='Choose a product and tell us what you think. Your review will be checked by our team before it appears publicly.';
+                                showStatus('Loading products…');
+                                try{
+                                    var response=await fetch(apiBase+'/products/',{headers:{Accept:'application/json'}});
+                                    var products=await response.json();
+                                    if(!response.ok)throw new Error(products.detail||'Could not load products.');
+                                    if(!Array.isArray(products))throw new Error('The product service returned invalid data.');
+                                    productSelect.replaceChildren(new Option('Choose a product',''));
+                                    products.forEach(function(product){
+                                        if(!Number.isInteger(product.id)||typeof product.name!=='string')return;
+                                        productSelect.add(new Option(product.name,String(product.id)));
+                                    });
+                                    if(!productSelect.options.length||productSelect.options.length===1){
+                                        showStatus('There are no products available for review right now.',true);
+                                        return;
+                                    }
+                                    setPublicFields(true);
+                                    submissionKeyInput.value=makeSubmissionKey();
+                                    form.hidden=false;
+                                    showStatus('Your review will remain private until an administrator publishes it.');
+                                }catch(error){
+                                    form.hidden=true;
+                                    showStatus(error.message||'Could not load products. Please try again later.',true);
                                 }
                             }
                             if(!data.can_review)showStatus('A review has already been submitted for this completed visit.');
@@ -249,8 +332,9 @@
                         formStatus.classList.remove('error');
                         try{
                             var body=new FormData(form);
-                            body.append('token',token);
-                            var response=await fetch(apiBase+'/reviews/access/',{
+                            var target=token?'/reviews/access/':'/reviews/submissions/';
+                            if(token)body.append('token',token);
+                            var response=await fetch(apiBase+target,{
                                 method:'POST',
                                 headers:{Accept:'application/json'},
                                 body:body
@@ -259,8 +343,9 @@
                             if(!response.ok)throw new Error(data.detail||Object.values(data).flat().join(' ')||'Could not submit your review.');
                             form.reset();
                             form.hidden=true;
-                            formStatus.textContent='Thank you. Your review has been published.';
-                            await loadReviewLink();
+                            var thankYou='Thank you. Your review has been received and is awaiting moderation.';
+                            formStatus.textContent=thankYou;
+                            showStatus(thankYou);
                         }catch(error){
                             formStatus.textContent=error.message||'Could not submit your review. Please try again.';
                             formStatus.classList.add('error');

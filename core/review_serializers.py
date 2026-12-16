@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
-from .models import CustomerReview
+from .category_utils import farm_category_ids, visible_category_ids
+from .models import CustomerReview, Product
 from .staff_api_serializers import ImageFileField
 
 
@@ -61,3 +62,70 @@ class ReviewAccessSubmitSerializer(serializers.Serializer):
                 {"photo_consent": "Consent is required to display your photo publicly."}
             )
         return attrs
+
+
+class PublicReviewSubmitSerializer(serializers.Serializer):
+    product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
+    reviewer_name = serializers.CharField(max_length=120, trim_whitespace=True)
+    email = serializers.EmailField(max_length=254, required=False, allow_blank=True)
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    comment = serializers.CharField(max_length=2000, trim_whitespace=True)
+    submission_key = serializers.UUIDField()
+    website = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        write_only=True,
+    )
+
+    def validate_product(self, product):
+        farm_ids = farm_category_ids()
+        public_category_ids = visible_category_ids().difference(farm_ids)
+        if (
+            not product.is_available
+            or not product.is_menu_visible
+            or product.category_id in farm_ids
+            or product.categories.filter(pk__in=farm_ids).exists()
+            or not product.categories.filter(pk__in=public_category_ids).exists()
+        ):
+            raise serializers.ValidationError(
+                "Choose a product currently listed on the public menu."
+            )
+        return product
+
+    def validate(self, attrs):
+        if attrs.get("website"):
+            raise serializers.ValidationError(
+                {"website": "This submission could not be accepted."}
+            )
+        return attrs
+
+
+class StaffCustomerReviewSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(
+        source="product.name",
+        read_only=True,
+        allow_null=True,
+    )
+    lodge_name = serializers.CharField(
+        source="lodge.name",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = CustomerReview
+        fields = (
+            "id",
+            "reviewer_name",
+            "email",
+            "product_id",
+            "product_name",
+            "lodge_id",
+            "lodge_name",
+            "rating",
+            "comment",
+            "status",
+            "created_at",
+        )
+        read_only_fields = fields

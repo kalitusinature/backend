@@ -714,6 +714,11 @@ class LodgeReservation(models.Model):
 
 
 class CustomerReview(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        PUBLISHED = "published", "Published"
+        HIDDEN = "hidden", "Hidden"
+
     product = models.ForeignKey(
         Product,
         on_delete=models.CASCADE,
@@ -743,12 +748,20 @@ class CustomerReview(models.Model):
         blank=True,
     )
     reviewer_name = models.CharField(max_length=120)
+    email = models.EmailField(blank=True)
     reviewer_photo_url = models.URLField(max_length=1000, blank=True)
     reviewer_photo_public_id = models.CharField(max_length=255, blank=True)
     rating = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(5)]
     )
     comment = models.TextField(max_length=2000)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    submission_key = models.UUIDField(null=True, blank=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
@@ -760,6 +773,12 @@ class CustomerReview(models.Model):
                         product__isnull=False,
                         lodge__isnull=True,
                         order__isnull=False,
+                        reservation__isnull=True,
+                    )
+                    | models.Q(
+                        product__isnull=False,
+                        lodge__isnull=True,
+                        order__isnull=True,
                         reservation__isnull=True,
                     )
                     | models.Q(

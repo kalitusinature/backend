@@ -5,6 +5,7 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "dashboard", "label": "Dashboard"},
     {"id": "traffic", "label": "Customer Traffic"},
     {"id": "customers", "label": "Customer Directory"},
+    {"id": "reviews", "label": "Reviews & Ratings"},
     {"id": "orders", "label": "Orders"},
     {"id": "pos", "label": "Point of Sale"},
     {"id": "chats", "label": "Customer chat"},
@@ -34,6 +35,7 @@ PAGE_ACCESS_IDS = frozenset(
 ) | SUPERUSER_ONLY_PAGE_IDS
 
 PAGE_ACCESS_ROUTES = (
+    ("/api/v1/staff/reviews/", ("reviews",)),
     ("/api/v1/staff/data-management/", ("data",)),
     ("/api/v1/staff/pos/", ("pos",)),
     ("/api/v1/staff/dashboard/", ("dashboard",)),
