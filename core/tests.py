@@ -4831,6 +4831,28 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("end_date", response.data)
 
+    def test_others_accepts_dates_from_booking_details(self):
+        self.login_as_staff()
+        arrival = date.today() + timedelta(days=7)
+        departure = arrival + timedelta(days=3)
+
+        response = self.client.post(
+            "/api/v1/staff/invoices/others/",
+            self.payload(
+                document_type="receipt",
+                amount_paid_ugx=40000,
+                booking_details={
+                    "arrival_date": arrival.isoformat(),
+                    "departure_date": departure.isoformat(),
+                },
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["start_date"], arrival.isoformat())
+        self.assertEqual(response.data["end_date"], departure.isoformat())
+
     @override_settings(RESEND_API_KEY="test-resend-key", DEFAULT_FROM_EMAIL="")
     def test_others_invoice_creation_sends_booking_confirmation(self):
         self.login_as_staff()

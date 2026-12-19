@@ -919,8 +919,26 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
         elif category == SalesDocument.Category.OTHERS:
             if reservation or lodge:
                 errors["category"] = "Others documents cannot include cottage or reservation records."
+            booking_details = attrs.get("booking_details") or {}
+            for field, booking_key in (
+                ("start_date", "arrival_date"),
+                ("end_date", "departure_date"),
+            ):
+                if attrs.get(field) or not booking_details.get(booking_key):
+                    continue
+                try:
+                    attrs[field] = serializers.DateField().run_validation(
+                        booking_details[booking_key]
+                    )
+                except serializers.ValidationError:
+                    errors[field] = "Enter a valid booking date."
+            start_date = attrs.get("start_date")
+            end_date = attrs.get("end_date")
             if not start_date or not end_date:
-                errors["end_date"] = "Provide both arrival and departure dates."
+                if not start_date:
+                    errors["start_date"] = "Arrival date is required."
+                if not end_date:
+                    errors["end_date"] = "Departure date is required."
             elif start_date and end_date and end_date <= start_date:
                 errors["end_date"] = "Departure must be after arrival."
         else:
