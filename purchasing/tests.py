@@ -1253,6 +1253,18 @@ class InventoryRecipeManagementApiTests(TestCase):
         for item in (self.eggs, self.chapatti, self.tomatoes, self.onions):
             self.add_stock(item, "500", item.average_unit_cost_ugx)
 
+    def superuser_client(self):
+        user = get_user_model().objects.create_superuser(
+            username="recipe-superuser",
+            email="recipe-superuser@example.com",
+            password="recipe-superuser-password",
+        )
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=user).key}"
+        )
+        return client
+
     def make_item(self, name, unit, cost):
         return PurchasingItem.objects.create(
             name=name,
@@ -1366,6 +1378,52 @@ class InventoryRecipeManagementApiTests(TestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertFalse(
             PurchasingItem.objects.filter(name="Invalid Opening Stock").exists()
+        )
+
+    def test_only_superuser_can_remove_an_ingredient_from_active_inventory(self):
+        response = self.client.delete(
+            f"/api/v1/staff/purchasing/items/{self.eggs.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.eggs.refresh_from_db()
+        self.assertTrue(self.eggs.is_active)
+
+    def test_superuser_can_remove_unused_zero_stock_ingredient_and_keep_history(self):
+        self.eggs.quantity_on_hand = Decimal("0")
+        self.eggs.save(update_fields=("quantity_on_hand",))
+        InventoryStockBalance.objects.filter(item=self.eggs).update(
+            quantity_on_hand=Decimal("0")
+        )
+
+        response = self.superuser_client().delete(
+            f"/api/v1/staff/purchasing/items/{self.eggs.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 204, response.data)
+        self.eggs.refresh_from_db()
+        self.assertFalse(self.eggs.is_active)
+        self.assertTrue(InventoryStockMovement.objects.filter(item=self.eggs).exists())
+
+    def test_superuser_can_remove_an_ingredient_with_stock_used_by_an_active_recipe(self):
+        recipe_response = self.save_recipe()
+        self.assertEqual(recipe_response.status_code, 201, recipe_response.data)
+        recipe = Recipe.objects.get(pk=recipe_response.data["id"])
+        stock_quantity = self.eggs.quantity_on_hand
+
+        response = self.superuser_client().delete(
+            f"/api/v1/staff/purchasing/items/{self.eggs.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 204, response.data)
+        self.eggs.refresh_from_db()
+        self.assertFalse(self.eggs.is_active)
+        self.assertEqual(self.eggs.quantity_on_hand, stock_quantity)
+        self.assertTrue(
+            RecipeIngredient.objects.filter(
+                recipe=recipe,
+                item=self.eggs,
+            ).exists()
         )
 
     def test_recipe_cost_history_dashboard_and_validation_use_inventory_records(self):

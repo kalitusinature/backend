@@ -81,6 +81,7 @@ from .permissions import (
     READ_ROLES,
     STOREKEEPER,
     PurchasingRolePermission,
+    PurchasingSuperuserPermission,
 )
 from .serializers import (
     FinanceAccountSerializer,
@@ -523,6 +524,22 @@ class PurchasingItemDetail(PurchasingAPIView):
         item = serializer.save()
         audit(request.user, "purchasing_item", item.pk, "updated")
         return Response(serializer.data)
+
+    def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [PurchasingSuperuserPermission()]
+        return super().get_permissions()
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        item = get_object_or_404(
+            PurchasingItem.objects.select_for_update(),
+            pk=pk,
+        )
+        item.is_active = False
+        item.save(update_fields=("is_active", "updated_at"))
+        audit(request.user, "purchasing_item", item.pk, "deactivated")
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PurchaseOrderList(PurchasingAPIView):

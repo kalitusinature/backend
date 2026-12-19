@@ -40,9 +40,12 @@ from .models import (
     CustomerProfile,
     CustomerReview,
     GuestCart,
+    GuestCartItem,
     Lodge,
     LodgeBlockout,
     LodgeReservation,
+    LabelBatch,
+    LabelIdentifier,
     Order,
     OrderEmailVerification,
     OrderItem,
@@ -84,7 +87,9 @@ from purchasing.models import (
     PurchasingItem,
     PurchasingSettings,
     Recipe,
+    RecipeCostHistory,
     RecipeIngredient,
+    RecipeVersion,
     StockDeduction,
 )
 
@@ -3227,6 +3232,88 @@ class StaffApiTests(TestCase):
         self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
         order_item.refresh_from_db()
         self.assertEqual(order_item.product_id, self.product.pk)
+
+    def test_superuser_can_delete_menu_item_linked_to_active_order(self):
+        order = Order.objects.create(
+            guest_name="Guest",
+            phone="+256700000001",
+            order_type=Order.OrderType.DINE_IN,
+            location="Table 1",
+            status=Order.Status.NEW,
+        )
+        order_item = OrderItem.objects.create(
+            order=order,
+            product=self.product,
+            product_name=self.product.name,
+            unit_price_ugx=self.product.price_ugx,
+            quantity=1,
+            line_total_ugx=self.product.price_ugx,
+        )
+        cart = GuestCart.objects.create(token_digest="delete-linked-cart")
+        cart_item = GuestCartItem.objects.create(
+            cart=cart,
+            product=self.product,
+            quantity=1,
+        )
+        review_request = ReviewRequest.objects.create(
+            customer_name="Guest",
+            product=self.product,
+            token_digest="delete-linked-review-request",
+        )
+        review = CustomerReview.objects.create(
+            product=self.product,
+            review_request=review_request,
+            reviewer_name="Guest",
+            rating=5,
+            comment="Great",
+        )
+        recipe = Recipe.objects.create(product=self.product, name="Resort Juice Recipe")
+        RecipeVersion.objects.create(recipe=recipe, version=1)
+        RecipeCostHistory.objects.create(
+            recipe=recipe,
+            ingredient_cost_ugx=100,
+            other_cost_ugx=50,
+            total_cost_ugx=150,
+            reason="test",
+        )
+        label_batch = LabelBatch.objects.create(
+            reference="DELETE-TEST-BATCH",
+            product=self.product,
+            code_type=LabelBatch.CodeType.BARCODE,
+            quantity_generated=1,
+        )
+        label_identifier = LabelIdentifier.objects.create(
+            batch=label_batch,
+            product=self.product,
+            identifier="DELETE-TEST-LABEL",
+            qr_payload="DELETE-TEST-LABEL",
+        )
+        admin = get_user_model().objects.create_superuser(
+            username="catalog-delete-admin",
+            password="staff-password",
+            email="catalog-delete-admin@example.com",
+        )
+        self.client.force_authenticate(user=admin)
+
+        response = self.client.delete(
+            f"/api/v1/staff/products/{self.product.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(Product.objects.filter(pk=self.product.pk).exists())
+        order_item.refresh_from_db()
+        self.assertIsNone(order_item.product_id)
+        self.assertEqual(order_item.product_name, "Resort Juice")
+        self.assertEqual(order_item.unit_price_ugx, 5000)
+        self.assertEqual(order_item.line_total_ugx, 5000)
+        self.assertFalse(GuestCartItem.objects.filter(pk=cart_item.pk).exists())
+        self.assertFalse(CustomerReview.objects.filter(pk=review.pk).exists())
+        self.assertFalse(ReviewRequest.objects.filter(pk=review_request.pk).exists())
+        self.assertFalse(Recipe.objects.filter(pk=recipe.pk).exists())
+        self.assertFalse(RecipeVersion.objects.filter(recipe=recipe).exists())
+        self.assertFalse(RecipeCostHistory.objects.filter(recipe=recipe).exists())
+        self.assertFalse(LabelBatch.objects.filter(pk=label_batch.pk).exists())
+        self.assertFalse(LabelIdentifier.objects.filter(pk=label_identifier.pk).exists())
 
     def test_staff_cannot_delete_cottage_with_reservation(self):
         LodgeReservation.objects.create(

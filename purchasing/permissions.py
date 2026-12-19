@@ -31,3 +31,14 @@ class PurchasingRolePermission(BasePermission):
             request.method, getattr(view, "required_roles", READ_ROLES)
         )
         return user.groups.filter(name__in=allowed_roles).exists()
+
+
+class PurchasingSuperuserPermission(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_staff
+            and user.is_superuser
+        )

@@ -31,6 +31,8 @@ from .models import (
     Category,
     CustomerReview,
     GuestCartItem,
+    LabelBatch,
+    LabelIdentifier,
     Lodge,
     LodgeBlockout,
     LodgeImage,
@@ -41,6 +43,7 @@ from .models import (
     PaymentReceipt,
     Product,
     ResortConfiguration,
+    ReviewRequest,
     SalesDocument,
     SalesDocumentLine,
     StaffNotification,
@@ -1483,31 +1486,40 @@ class StaffProductDetail(StaffApiMixin, generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def perform_destroy(self, instance):
-        active_orders = OrderItem.objects.filter(
-            product=instance,
-            order__status__in=(
-                Order.Status.NEW,
-                Order.Status.ACCEPTED,
-                Order.Status.PREPARING,
-                Order.Status.READY,
-                Order.Status.PARTIALLY_DELIVERED,
-            ),
-        )
-        linked_records = (
-            (GuestCartItem.objects.filter(product=instance), "active guest carts"),
-            (active_orders, "active orders"),
-            (CustomerReview.objects.filter(product=instance), "customer reviews"),
-        )
-        linked = [label for queryset, label in linked_records if queryset.exists()]
-        if linked:
-            raise ValidationError(
-                {
-                    "detail": (
-                        f"Cannot delete this menu item while it is linked to "
-                        f"{', '.join(linked)}. Remove those references first."
-                    )
-                }
+        if self.request.user.is_superuser:
+            from purchasing.models import RecipeCostHistory, RecipeVersion
+
+            RecipeVersion.objects.filter(recipe__product=instance).delete()
+            RecipeCostHistory.objects.filter(recipe__product=instance).delete()
+            LabelIdentifier.objects.filter(product=instance).delete()
+            LabelBatch.objects.filter(product=instance).delete()
+            ReviewRequest.objects.filter(product=instance).delete()
+        else:
+            active_orders = OrderItem.objects.filter(
+                product=instance,
+                order__status__in=(
+                    Order.Status.NEW,
+                    Order.Status.ACCEPTED,
+                    Order.Status.PREPARING,
+                    Order.Status.READY,
+                    Order.Status.PARTIALLY_DELIVERED,
+                ),
             )
+            linked_records = [
+                (GuestCartItem.objects.filter(product=instance), "active guest carts"),
+                (active_orders, "active orders"),
+                (CustomerReview.objects.filter(product=instance), "customer reviews"),
+            ]
+            linked = [label for queryset, label in linked_records if queryset.exists()]
+            if linked:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            f"Cannot delete this menu item while it is linked to "
+                            f"{', '.join(linked)}. Remove those references first."
+                        )
+                    }
+                )
 
         public_id = instance.image_public_id
         instance.delete()
