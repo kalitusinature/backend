@@ -27,6 +27,16 @@ services:
           property: connectionString
       - key: REDIS_URL
         sync: false
+      - key: DEVELOPER_ACCESS_ENABLED
+        sync: false
+      - key: DEVELOPER_USERNAME
+        sync: false
+      - key: DEVELOPER_EMAIL
+        sync: false
+      - key: DEVELOPER_PASSWORD
+        sync: false
+      - key: DEVELOPER_ROLE
+        value: developer
       - key: CLOUDINARY_NAME
         sync: false
       - key: CLOUDINARY_KEY

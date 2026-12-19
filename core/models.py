@@ -1448,6 +1448,136 @@ class StaffCommunicationSettings(models.Model):
         super().save(*args, **kwargs)
 
 
+class DeveloperSession(models.Model):
+    session_reference = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    token_digest = models.CharField(max_length=64, unique=True)
+    credential_version = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_seen_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=512, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class DeveloperSecurityAuditQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("Security audit events are append-only.")
+
+    def delete(self):
+        raise ValidationError("Security audit events are append-only.")
+
+
+class DeveloperSecurityAuditEvent(models.Model):
+    class ActorType(models.TextChoices):
+        DEVELOPER = "developer", "Developer"
+        SECURITY_ADMIN = "security_admin", "Security administrator"
+        SYSTEM = "system", "System"
+
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    actor_type = models.CharField(max_length=24, choices=ActorType.choices)
+    actor = models.CharField(max_length=150, blank=True)
+    action = models.CharField(max_length=80, db_index=True)
+    result = models.CharField(max_length=24, default="success")
+    session_reference = models.UUIDField(null=True, blank=True, db_index=True)
+    request_id = models.CharField(max_length=64, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=512, blank=True)
+    details = models.JSONField(default=dict, blank=True)
+    previous_hash = models.CharField(max_length=64, blank=True)
+    event_hash = models.CharField(max_length=64, unique=True)
+
+    objects = DeveloperSecurityAuditQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError("Security audit events are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Security audit events are append-only.")
+
+
+class DeveloperAuditChainHead(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    last_hash = models.CharField(max_length=64, blank=True)
+
+
+class DeveloperAccessControl(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    access_disabled = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="developer_access_control_updates",
+    )
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+
+class DeveloperDiagnosticEvent(models.Model):
+    class Source(models.TextChoices):
+        API = "api", "API"
+        BACKEND = "backend", "Backend"
+        FRONTEND = "frontend", "Frontend"
+        DATABASE = "database", "Database"
+
+    class Severity(models.TextChoices):
+        INFO = "info", "Info"
+        WARNING = "warning", "Warning"
+        ERROR = "error", "Error"
+        CRITICAL = "critical", "Critical"
+
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        RESOLVED = "resolved", "Resolved"
+
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    source = models.CharField(max_length=16, choices=Source.choices, db_index=True)
+    severity = models.CharField(max_length=16, choices=Severity.choices, db_index=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+    )
+    module = models.CharField(max_length=120, blank=True, db_index=True)
+    endpoint = models.CharField(max_length=255, blank=True)
+    method = models.CharField(max_length=12, blank=True)
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    request_id = models.CharField(max_length=64, blank=True, db_index=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    message = models.CharField(max_length=2000)
+    stack_trace = models.TextField(blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=512, blank=True)
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
+        indexes = [
+            models.Index(
+                fields=("source", "occurred_at"),
+                name="dev_diag_source_time_idx",
+            ),
+            models.Index(
+                fields=("severity", "status", "occurred_at"),
+                name="dev_diag_filter_time_idx",
+            ),
+        ]
+
+
 class StaffCommunicationPreference(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,

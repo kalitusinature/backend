@@ -314,6 +314,40 @@ a plain-text alternative. There is no public staff signup; creating a staff
 account in the portal alerts the operations inbox without emailing its
 temporary password.
 
+### Developer Diagnostics access
+
+The separate Developer Diagnostics login does not create a Django user, staff
+profile, employee record, or ordinary role. Configure these backend variables
+only in Render's environment settings:
+
+- `DEVELOPER_ACCESS_ENABLED=true`
+- `DEVELOPER_USERNAME` and `DEVELOPER_EMAIL`
+- `DEVELOPER_PASSWORD` (at least 16 characters; use a unique random password)
+- `DEVELOPER_ROLE=developer`
+
+Access defaults to disabled. Missing or invalid credentials keep it disabled;
+the backend emits a configuration warning without printing credential values.
+The password is hashed for verification, tokens are stored as digests, and
+sessions expire after one hour. Password changes invalidate existing sessions.
+The admin portal's staff sign-in page links to the separate
+Developer Diagnostics entry point.
+
+Superusers can review the application-append-only, hash-chained access audit and
+active sessions under **Settings → Privileged access**. They can revoke individual
+sessions or disable access and revoke all active sessions immediately. Enabling
+access in this panel is possible only when the environment credentials are
+valid. For a deployment-level kill switch, set
+`DEVELOPER_ACCESS_ENABLED=false` in Render and restart/redeploy the service.
+Review Render's own deployment/environment audit records for changes made
+outside the application.
+
+The diagnostics dashboard has no business-data write endpoints. It captures
+failed/slow request metadata, redacted exception details, and database query
+timings without storing request/response bodies, SQL text, or query parameters.
+Diagnostic events are retained for up to 30 days and capped at 10,000 rows.
+Startup and deployment failures that prevent the application from starting
+remain available in Render's service logs.
+
 ### Background push notifications
 
 The admin portal sends new-order and pending-reservation alerts to every active

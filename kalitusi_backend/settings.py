@@ -1,9 +1,13 @@
+import hashlib
+import hmac
 import os
 import warnings
 from pathlib import Path
 
 import dj_database_url
-from django.core.exceptions import ImproperlyConfigured
+from django.contrib.auth.hashers import make_password
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.validators import validate_email
 from dotenv import load_dotenv
 from corsheaders.defaults import default_headers
 from redis import Redis
@@ -17,6 +21,75 @@ DEBUG = (
     os.environ.get("DEBUG", "true").lower() == "true"
     and os.environ.get("RENDER") != "true"
 )
+
+
+def _developer_configuration():
+    enabled_value = os.environ.get("DEVELOPER_ACCESS_ENABLED", "false").strip().lower()
+    if enabled_value not in {"true", "false"}:
+        warnings.warn(
+            "Developer access is disabled because DEVELOPER_ACCESS_ENABLED "
+            "must be true or false.",
+            RuntimeWarning,
+        )
+        return False, "", "", "", "", ""
+
+    username = os.environ.get("DEVELOPER_USERNAME", "").strip()
+    email = os.environ.get("DEVELOPER_EMAIL", "").strip()
+    password = os.environ.get("DEVELOPER_PASSWORD", "")
+    role = os.environ.get("DEVELOPER_ROLE", "").strip()
+    if enabled_value == "false":
+        return False, "", "", "", "", ""
+
+    valid = (
+        bool(username)
+        and len(username) <= 150
+        and not any(character.isspace() for character in username)
+        and not any(
+            placeholder in username.lower()
+            for placeholder in ("change_me", "your_", "placeholder")
+        )
+        and bool(email)
+        and not email.lower().endswith("@example.invalid")
+        and role == "developer"
+        and len(password) >= 16
+        and not any(
+            placeholder in password.lower()
+            for placeholder in ("change_me", "your_", "placeholder")
+        )
+    )
+    if valid:
+        try:
+            validate_email(email)
+        except ValidationError:
+            valid = False
+
+    if not valid:
+        warnings.warn(
+            "Developer access is disabled because its environment configuration "
+            "is missing or invalid.",
+            RuntimeWarning,
+        )
+        return False, "", "", "", "", ""
+
+    credential_version = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"{username}\0{email}\0{role}\0{password}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return True, username, email, make_password(password), role, credential_version
+
+
+(
+    DEVELOPER_ACCESS_ENABLED,
+    DEVELOPER_USERNAME,
+    DEVELOPER_EMAIL,
+    _DEVELOPER_PASSWORD,
+    DEVELOPER_ROLE,
+    DEVELOPER_CREDENTIAL_VERSION,
+) = _developer_configuration()
+DEVELOPER_PASSWORD_HASH = _DEVELOPER_PASSWORD
+DEVELOPER_SESSION_TTL_SECONDS = 60 * 60
+
 CLOUDINARY_NAME = os.environ.get("CLOUDINARY_NAME", "").strip()
 CLOUDINARY_KEY = os.environ.get("CLOUDINARY_KEY", "").strip()
 CLOUDINARY_SECRET = os.environ.get("CLOUDINARY_SECRET", "").strip()
@@ -55,6 +128,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "core.developer_diagnostics.DeveloperDiagnosticMiddleware",
 ]
 
 ROOT_URLCONF = "kalitusi_backend.urls"
@@ -221,6 +295,7 @@ if "https://admin.kalitusi.com" not in CSRF_TRUSTED_ORIGINS:
 CORS_URLS_REGEX = r"^/api/.*$"
 
 REST_FRAMEWORK = {
+    "EXCEPTION_HANDLER": "core.developer_diagnostics.diagnostic_exception_handler",
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
@@ -245,6 +320,8 @@ REST_FRAMEWORK = {
         "customer_google_login": "10/hour",
         "staff_handoff_exchange": "20/hour",
         "staff_login": "10/hour",
+        "developer_login": "5/hour",
+        "staff_frontend_error": "60/hour",
         "staff_password_reset_request": "5/hour",
         "staff_password_reset_confirm": "10/hour",
         "receipt_lookup": "20/hour",

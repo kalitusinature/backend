@@ -138,6 +138,22 @@ from .traffic_analytics_api_views import (
     WebsiteAnalyticsCollect,
     WebsiteTrafficDashboard,
 )
+from .developer_diagnostics import (
+    DeveloperAccessControlUpdate,
+    DeveloperApiEndpoints,
+    DeveloperApiMonitor,
+    DeveloperConfigurationStatus,
+    DeveloperDatabaseDiagnostics,
+    DeveloperDiagnosticErrorDetail,
+    DeveloperDiagnosticErrors,
+    DeveloperHealth,
+    DeveloperLogin,
+    DeveloperLogout,
+    DeveloperSecurityOversight,
+    DeveloperSessionInfo,
+    DeveloperSessionRevoke,
+    StaffFrontendErrorReport,
+)
 from .outgoing_email_api_views import (
     StaffOutgoingEmailAttachmentDownload,
     StaffOutgoingEmailDetail,
@@ -151,6 +167,60 @@ from .outgoing_email_api_views import (
 )
 
 urlpatterns = [
+    path("developer/auth/login/", DeveloperLogin.as_view(), name="developer_login"),
+    path("developer/auth/logout/", DeveloperLogout.as_view(), name="developer_logout"),
+    path("developer/auth/session/", DeveloperSessionInfo.as_view(), name="developer_session"),
+    path("developer/diagnostics/health/", DeveloperHealth.as_view(), name="developer_health"),
+    path(
+        "developer/diagnostics/errors/",
+        DeveloperDiagnosticErrors.as_view(),
+        name="developer_diagnostic_errors",
+    ),
+    path(
+        "developer/diagnostics/errors/<int:event_id>/",
+        DeveloperDiagnosticErrorDetail.as_view(),
+        name="developer_diagnostic_error_detail",
+    ),
+    path(
+        "developer/diagnostics/api/",
+        DeveloperApiMonitor.as_view(),
+        name="developer_api_monitor",
+    ),
+    path(
+        "developer/diagnostics/endpoints/",
+        DeveloperApiEndpoints.as_view(),
+        name="developer_api_endpoints",
+    ),
+    path(
+        "developer/diagnostics/database/",
+        DeveloperDatabaseDiagnostics.as_view(),
+        name="developer_database_diagnostics",
+    ),
+    path(
+        "developer/diagnostics/configuration/",
+        DeveloperConfigurationStatus.as_view(),
+        name="developer_configuration_status",
+    ),
+    path(
+        "staff/security/developer/",
+        DeveloperSecurityOversight.as_view(),
+        name="staff_developer_security_oversight",
+    ),
+    path(
+        "staff/security/developer/access/",
+        DeveloperAccessControlUpdate.as_view(),
+        name="staff_developer_access_control",
+    ),
+    path(
+        "staff/security/developer/sessions/<uuid:session_reference>/revoke/",
+        DeveloperSessionRevoke.as_view(),
+        name="staff_developer_session_revoke",
+    ),
+    path(
+        "staff/diagnostics/frontend-errors/",
+        StaffFrontendErrorReport.as_view(),
+        name="staff_frontend_error_report",
+    ),
     path("staff/reviews/", StaffReviewList.as_view(), name="staff_reviews"),
     path(
         "staff/reviews/<int:pk>/",
