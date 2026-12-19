@@ -4819,6 +4819,18 @@ class StaffSalesDocumentApiTests(TestCase):
         data.update(overrides)
         return data
 
+    def test_others_invoice_requires_booking_dates(self):
+        self.login_as_staff()
+
+        response = self.client.post(
+            "/api/v1/staff/invoices/others/",
+            self.payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("end_date", response.data)
+
     @override_settings(RESEND_API_KEY="test-resend-key", DEFAULT_FROM_EMAIL="")
     def test_others_invoice_creation_sends_booking_confirmation(self):
         self.login_as_staff()
