@@ -1167,7 +1167,10 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
             serializer.is_valid(raise_exception=True)
             document = serializer.save()
             send_invoice_email = (
-                document.category == SalesDocument.Category.COTTAGE
+                document.category in (
+                    SalesDocument.Category.COTTAGE,
+                    SalesDocument.Category.OTHERS,
+                )
                 and document.document_type == SalesDocument.DocumentType.INVOICE
             )
             if send_invoice_email:
@@ -1425,9 +1428,13 @@ class StaffCottageInvoiceEmailResend(StaffApiMixin, APIView):
             document = get_object_or_404(
                 SalesDocument.objects.select_for_update(),
                 pk=pk,
-                category=SalesDocument.Category.COTTAGE,
                 document_type=SalesDocument.DocumentType.INVOICE,
             )
+            if document.category not in (
+                SalesDocument.Category.COTTAGE,
+                SalesDocument.Category.OTHERS,
+            ):
+                raise ValidationError({"category": "This document cannot use the booking confirmation email."})
             if cottage_invoice_email_attempt_is_active(document):
                 return Response(
                     {"detail": "The invoice email is already being sent."},

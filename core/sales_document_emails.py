@@ -81,15 +81,30 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         if reservation
         else "Not specified"
     )
+    if document.category == SalesDocument.Category.OTHERS:
+        booking = document.booking_details or {}
+        if booking.get("number_of_people"):
+            guests = str(booking["number_of_people"])
+        details.extend([
+            ("Number of 4x4 Vehicles", str(booking.get("vehicles", "Not specified"))),
+            ("Rooftop Tents", str(booking.get("rooftop_tents", "Not specified"))),
+            ("Camping Equipment / Services", str(booking.get("equipment", "None"))),
+        ])
     balance = max(document.total_ugx - document.amount_paid_ugx, 0)
     due_date = _format_date(document.due_date)
-    subject = "Your Reservation Invoice | Kalitusi Nature Resort"
+    if document.category == SalesDocument.Category.OTHERS:
+        subject = f"Booking Confirmation – Kalitusi Nature Resort | {document.number}"
+    else:
+        subject = "Your Reservation Invoice | Kalitusi Nature Resort"
     details = [
         ("Invoice Number", document.number),
-        ("Cottage", lodge_name),
-        ("Check-in", _format_date(document.start_date)),
-        ("Check-out", _format_date(document.end_date)),
-        ("Duration", f"{nights} {'Night' if nights == 1 else 'Nights'}"),
+        (
+            "Service",
+            document.service or lodge_name or "Camping / Other Activity",
+        ),
+        ("Start / Check-in", _format_date(document.start_date)),
+        ("End / Check-out", _format_date(document.end_date)),
+        ("Duration", f"{nights} {'Night/Day' if nights == 1 else 'Nights/Days'}" if nights else "Not specified"),
         ("Number of Guests", guests),
     ]
     detail_rows = "".join(
@@ -401,6 +416,7 @@ def send_cottage_invoice_email(document_id: int, *, force: bool = False) -> bool
                 (f"Kalitusi-Invoice-{document.number}.pdf", pdf, "application/pdf")
             ],
             from_name="Kalitusi Management",
+            from_address="info@kalitusi.com",
         )
         error = "" if sent else (
             "The email provider did not accept the invoice. Check the email "

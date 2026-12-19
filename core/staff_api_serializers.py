@@ -879,6 +879,7 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
     start_date = serializers.DateField(required=False, allow_null=True)
     end_date = serializers.DateField(required=False, allow_null=True)
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    booking_details = serializers.JSONField(required=False, default=dict)
     payment_method = serializers.ChoiceField(choices=Payment.Method.choices)
     amount_paid_ugx = serializers.IntegerField(
         min_value=0, max_value=2_147_483_647, required=False, default=0
@@ -915,6 +916,9 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                 errors["category"] = "Menu documents cannot include cottage booking details."
             if any(item.get("product") and not item["product"].is_available for item in attrs["items"]):
                 errors["items"] = "Unavailable menu products cannot be added to a new document."
+        elif category == SalesDocument.Category.OTHERS:
+            if reservation or lodge:
+                errors["category"] = "Others documents cannot include cottage or reservation records."
         else:
             if reservation:
                 if lodge and lodge.pk != reservation.lodge_id:
@@ -1044,6 +1048,7 @@ class StaffSalesDocumentSerializer(serializers.ModelSerializer):
             "start_date",
             "end_date",
             "note",
+            "booking_details",
             "payment_method",
             "amount_paid_ugx",
             "total_ugx",

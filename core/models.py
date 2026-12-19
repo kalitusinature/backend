@@ -978,6 +978,7 @@ class SalesDocument(models.Model):
     class Category(models.TextChoices):
         MENU = "menu", "Menu"
         COTTAGE = "cottage", "Cottage"
+        OTHERS = "others", "Others"
 
     class DocumentType(models.TextChoices):
         INVOICE = "invoice", "Invoice"
@@ -1004,6 +1005,7 @@ class SalesDocument(models.Model):
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True)
+    booking_details = models.JSONField(default=dict, blank=True)
     payment_method = models.CharField(max_length=24, choices=Payment.Method.choices)
     amount_paid_ugx = models.PositiveIntegerField(default=0)
     total_ugx = models.PositiveIntegerField(default=0)
@@ -1073,7 +1075,13 @@ class SalesDocument(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.number:
-            prefix = "MNU" if self.category == self.Category.MENU else "COT"
+            prefix = (
+                "MNU"
+                if self.category == self.Category.MENU
+                else "OTH"
+                if self.category == self.Category.OTHERS
+                else "COT"
+            )
             self.number = f"{prefix}-{self.document_date:%Y%m%d}-{uuid.uuid4().hex[:8].upper()}"
         super().save(*args, **kwargs)
 

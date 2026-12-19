@@ -510,6 +510,16 @@ urlpatterns = [
         name="staff_api_cottage_invoice_email_resend",
     ),
     path(
+        "staff/invoices/others/",
+        StaffSalesDocumentListCreate.as_view(category="others"),
+        name="staff_api_others_invoices",
+    ),
+    path(
+        "staff/invoices/others/<int:pk>/",
+        StaffSalesDocumentDetail.as_view(category="others"),
+        name="staff_api_others_invoice_detail",
+    ),
+    path(
         "staff/payment-receipts/<int:pk>/download/",
         StaffPaymentReceiptDownload.as_view(),
         name="staff_api_payment_receipt_download",

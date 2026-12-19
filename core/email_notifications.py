@@ -275,10 +275,11 @@ def _send_email(
     html_message: str | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
     from_name: str | None = None,
+    from_address: str | None = None,
 ) -> bool:
     if not recipients:
         return False
-    from_email = settings.DEFAULT_FROM_EMAIL
+    from_email = from_address or settings.DEFAULT_FROM_EMAIL
     if from_name:
         _, address = parseaddr(from_email)
         if address:
