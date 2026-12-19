@@ -4853,6 +4853,14 @@ class StaffSalesDocumentApiTests(TestCase):
 
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["invoice_email_status"], "sent")
+        self.assertEqual(
+            created.data["start_date"],
+            (date.today() + timedelta(days=7)).isoformat(),
+        )
+        self.assertEqual(
+            created.data["end_date"],
+            (date.today() + timedelta(days=10)).isoformat(),
+        )
         self.assertEqual(send_email.call_args.kwargs["from_email"], "Kalitusi Management <info@kalitusi.com>")
         self.assertEqual(
             send_email.call_args.args[1].splitlines()[0],
@@ -4865,6 +4873,14 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertIn("Absa Bank Transfer, Cash or Card", send_email.call_args.args[1])
         self.assertIn("Experience Nature. Enjoy Comfort. Create Memories.", send_email.call_args.args[1])
         self.assertIn("<strong>Booking Reference:</strong>", send_email.call_args.kwargs["html_message"])
+        from .sales_document_emails import _invoice_pdf
+
+        document = SalesDocument.objects.get(pk=created.data["id"])
+        with patch("core.sales_document_emails.build_document_pdf", return_value=b"%PDF test") as build_pdf:
+            _invoice_pdf(document)
+        self.assertTrue(build_pdf.call_args.kwargs["show_booking_dates"])
+        self.assertEqual(build_pdf.call_args.kwargs["arrival_date"], document.start_date)
+        self.assertEqual(build_pdf.call_args.kwargs["departure_date"], document.end_date)
 
     def test_staff_can_create_and_list_menu_invoice_with_calculated_line_totals(self):
         self.login_as_staff()

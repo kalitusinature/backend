@@ -70,6 +70,9 @@ def build_document_pdf(
     note: str = "",
     receipt_details: Sequence[tuple[str, str]] = (),
     verification_url: str = "",
+    show_booking_dates: bool = False,
+    arrival_date: date | None = None,
+    departure_date: date | None = None,
 ) -> bytes:
     logo_source = (
         Path(settings.BASE_DIR)
@@ -255,11 +258,18 @@ def build_document_pdf(
         ("PHONE NUMBER", phone or "—"),
         *([("Email", email)] if email else []),
     ]
-    right_details = [
-        ("SERVICE", service or "—"),
-        ("DATE", date_label),
-        *([("DUE DATE", format_document_date(due_date))] if due_date else []),
-    ]
+    right_details = [("SERVICE", service or "—")]
+    if show_booking_dates:
+        right_details.extend(
+            [
+                ("ARRIVAL", format_document_date(arrival_date)),
+                ("DEPARTURE", format_document_date(departure_date)),
+            ]
+        )
+    else:
+        right_details.append(("DATE", date_label))
+    if due_date:
+        right_details.append(("DUE DATE", format_document_date(due_date)))
     metadata_rows = []
     metadata_styles = [
         ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),

@@ -64,6 +64,9 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
         total_ugx=document.total_ugx,
         amount_paid_ugx=document.amount_paid_ugx,
         note=document.note,
+        show_booking_dates=document.category == SalesDocument.Category.OTHERS,
+        arrival_date=document.start_date,
+        departure_date=document.end_date,
     )
 
 

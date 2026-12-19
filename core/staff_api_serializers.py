@@ -919,6 +919,10 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
         elif category == SalesDocument.Category.OTHERS:
             if reservation or lodge:
                 errors["category"] = "Others documents cannot include cottage or reservation records."
+            if bool(start_date) != bool(end_date):
+                errors["end_date"] = "Provide both arrival and departure dates."
+            elif start_date and end_date and end_date <= start_date:
+                errors["end_date"] = "Departure must be after arrival."
         else:
             if reservation:
                 if lodge and lodge.pk != reservation.lodge_id:
