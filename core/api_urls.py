@@ -520,6 +520,11 @@ urlpatterns = [
         name="staff_api_others_invoice_detail",
     ),
     path(
+        "staff/invoices/others/<int:pk>/resend-email/",
+        StaffCottageInvoiceEmailResend.as_view(),
+        name="staff_api_others_invoice_email_resend",
+    ),
+    path(
         "staff/payment-receipts/<int:pk>/download/",
         StaffPaymentReceiptDownload.as_view(),
         name="staff_api_payment_receipt_download",

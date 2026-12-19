@@ -4819,6 +4819,47 @@ class StaffSalesDocumentApiTests(TestCase):
         data.update(overrides)
         return data
 
+    @override_settings(RESEND_API_KEY="test-resend-key", DEFAULT_FROM_EMAIL="")
+    def test_others_invoice_creation_sends_booking_confirmation(self):
+        self.login_as_staff()
+
+        with (
+            patch("core.email_notifications._send_with_resend_api", return_value=True) as send_email,
+            patch("core.sales_document_emails._invoice_pdf", return_value=b"%PDF-1.4 test"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            created = self.client.post(
+                "/api/v1/staff/invoices/others/",
+                self.payload(
+                    service="4x4 rooftop tent camping",
+                    start_date=(date.today() + timedelta(days=7)).isoformat(),
+                    end_date=(date.today() + timedelta(days=10)).isoformat(),
+                    booking_details={
+                        "service_category": "Camping",
+                        "number_of_people": "4",
+                        "vehicles": "2",
+                        "rooftop_tents": "2",
+                    },
+                    items=[
+                        {
+                            "description": "4x4 rooftop tent camping",
+                            "quantity": 2,
+                            "unit_cost_ugx": 180000,
+                        }
+                    ],
+                ),
+                format="json",
+            )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["invoice_email_status"], "sent")
+        self.assertEqual(send_email.call_args.kwargs["from_email"], "Kalitusi Management <info@kalitusi.com>")
+        self.assertEqual(
+            send_email.call_args.args[1].splitlines()[0],
+            "Dear A Guest,",
+        )
+        self.assertIn("Number of 4x4 Vehicles | 2", send_email.call_args.args[1])
+
     def test_staff_can_create_and_list_menu_invoice_with_calculated_line_totals(self):
         self.login_as_staff()
 

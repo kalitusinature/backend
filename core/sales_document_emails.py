@@ -81,15 +81,9 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         if reservation
         else "Not specified"
     )
-    if document.category == SalesDocument.Category.OTHERS:
-        booking = document.booking_details or {}
-        if booking.get("number_of_people"):
-            guests = str(booking["number_of_people"])
-        details.extend([
-            ("Number of 4x4 Vehicles", str(booking.get("vehicles", "Not specified"))),
-            ("Rooftop Tents", str(booking.get("rooftop_tents", "Not specified"))),
-            ("Camping Equipment / Services", str(booking.get("equipment", "None"))),
-        ])
+    booking = document.booking_details or {}
+    if document.category == SalesDocument.Category.OTHERS and booking.get("number_of_people"):
+        guests = str(booking["number_of_people"])
     balance = max(document.total_ugx - document.amount_paid_ugx, 0)
     due_date = _format_date(document.due_date)
     if document.category == SalesDocument.Category.OTHERS:
@@ -107,6 +101,12 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         ("Duration", f"{nights} {'Night/Day' if nights == 1 else 'Nights/Days'}" if nights else "Not specified"),
         ("Number of Guests", guests),
     ]
+    if document.category == SalesDocument.Category.OTHERS:
+        details.extend([
+            ("Number of 4x4 Vehicles", str(booking.get("vehicles", "Not specified"))),
+            ("Rooftop Tents", str(booking.get("rooftop_tents", "Not specified"))),
+            ("Camping Equipment / Services", str(booking.get("equipment", "None"))),
+        ])
     detail_rows = "".join(
         '<tr><td style="padding:8px;border-bottom:1px solid #e6ece8;">'
         f"<strong>{escape(label)}</strong></td>"

@@ -311,9 +311,9 @@ def _send_email(
                     escape(configuration.business_phone),
                 )
     if settings.RESEND_API_KEY:
-        if not settings.DEFAULT_FROM_EMAIL:
+        if not (from_email or settings.DEFAULT_FROM_EMAIL):
             logger.warning(
-                "Email not sent for %s: required setting is empty: DEFAULT_FROM_EMAIL.",
+                "Email not sent for %s: required setting is empty: from-address.",
                 reference,
             )
             return False
@@ -331,7 +331,7 @@ def _send_email(
         name
         for name, value in (
             ("EMAIL_HOST", settings.EMAIL_HOST),
-            ("DEFAULT_FROM_EMAIL", settings.DEFAULT_FROM_EMAIL),
+            ("FROM_ADDRESS", from_email),
         )
         if not value
     ]
