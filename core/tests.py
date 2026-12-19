@@ -4858,7 +4858,13 @@ class StaffSalesDocumentApiTests(TestCase):
             send_email.call_args.args[1].splitlines()[0],
             "Dear A Guest,",
         )
-        self.assertIn("Number of 4x4 Vehicles | 2", send_email.call_args.args[1])
+        self.assertIn("Booking Reference:", send_email.call_args.args[1])
+        self.assertIn("Service: 4x4 rooftop tent camping", send_email.call_args.args[1])
+        self.assertIn("Guests: 4", send_email.call_args.args[1])
+        self.assertIn("- Total Amount: UGX 360,000", send_email.call_args.args[1])
+        self.assertIn("Absa Bank Transfer, Cash or Card", send_email.call_args.args[1])
+        self.assertIn("Experience Nature. Enjoy Comfort. Create Memories.", send_email.call_args.args[1])
+        self.assertIn("<strong>Booking Reference:</strong>", send_email.call_args.kwargs["html_message"])
 
     def test_staff_can_create_and_list_menu_invoice_with_calculated_line_totals(self):
         self.login_as_staff()

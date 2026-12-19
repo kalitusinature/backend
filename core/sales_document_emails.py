@@ -256,21 +256,89 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         "Kalitusi Nature Resort and look forward to welcoming you for a "
         "wonderful and memorable stay.</p>"
     )
+    closing_html = (
+        '<tr><td style="padding-top:24px;color:#64736c;font-size:13px;'
+        'line-height:1.7;">Warm regards,<br><br><strong>Management Team'
+        "</strong><br><strong>KALITUSI NATURE RESORT</strong><br><br>"
+        f"<a href=\"{escape_html(website, quote=True)}\">"
+        f"{escape(website)}</a><br>"
+        '<a href="mailto:info@kalitusi.com">info@kalitusi.com</a><br>'
+        f"{escape(resort_phone)}<br><br>"
+        "<em>Experience nature. Enjoy comfort. Create memories.</em>"
+        "</td></tr>"
+    )
+    if document.category == SalesDocument.Category.OTHERS:
+        service = document.service or "Camping / Other Activity"
+        arrival = _format_date(document.start_date)
+        departure = _format_date(document.end_date)
+        message = (
+            f"Dear {name},\n\n"
+            "Warm greetings from Kalitusi Nature Resort!\n\n"
+            "Thank you for choosing us. We are pleased to confirm your booking "
+            "and look forward to welcoming you.\n\n"
+            "Your booking details and payment summary are provided below. "
+            "Please find your invoice attached for your records and payment arrangements.\n\n"
+            f"Booking Reference: {document.number}\n"
+            f"Service: {service}\n"
+            f"Arrival: {arrival}\n"
+            f"Departure: {departure}\n"
+            f"Guests: {guests}\n\n"
+            "Payment Summary\n\n"
+            f"- Total Amount: {_money(document.total_ugx)}\n"
+            f"- Amount Paid: {_money(document.amount_paid_ugx)}\n"
+            f"- Outstanding Balance: {_money(balance)}\n"
+            "Payment Options: Mobile Money, Absa Bank Transfer, Cash or Card at the resort.\n\n"
+            f"For assistance, contact us on {resort_phone}.\n\n"
+            "Thank you for choosing Kalitusi Nature Resort. We look forward to making "
+            "your experience memorable!\n\n"
+            "Warm regards,\n\n"
+            "Management Team\n"
+            "KALITUSI NATURE RESORT\n\n"
+            "www.kalitusi.com\n"
+            "info@kalitusi.com\n\n"
+            "Experience Nature. Enjoy Comfort. Create Memories."
+        )
+        content_html = (
+            '<p style="line-height:1.6;">Warm greetings from '
+            "<strong>Kalitusi Nature Resort!</strong></p>"
+            '<p style="line-height:1.6;">Thank you for choosing us. We are pleased '
+            "to confirm your booking and look forward to welcoming you.</p>"
+            '<p style="line-height:1.6;">Your booking details and payment summary '
+            "are provided below. Please find your invoice attached for your records "
+            "and payment arrangements.</p>"
+            '<div style="line-height:1.9;margin:18px 0;">'
+            f"<strong>Booking Reference:</strong> {escape(document.number)}<br>"
+            f"<strong>Service:</strong> {escape(service)}<br>"
+            f"<strong>Arrival:</strong> {escape(arrival)}<br>"
+            f"<strong>Departure:</strong> {escape(departure)}<br>"
+            f"<strong>Guests:</strong> {escape(guests)}</div>"
+            '<h2 style="font-size:17px;color:#234b3b;">Payment Summary</h2>'
+            '<ul style="line-height:1.8;">'
+            f"<li>Total Amount: {escape(_money(document.total_ugx))}</li>"
+            f"<li>Amount Paid: {escape(_money(document.amount_paid_ugx))}</li>"
+            f"<li>Outstanding Balance: {escape(_money(balance))}</li>"
+            "</ul>"
+            "<p><strong>Payment Options:</strong> Mobile Money, Absa Bank Transfer, "
+            "Cash or Card at the resort.</p>"
+            '<p style="line-height:1.6;">For assistance, contact us on '
+            f"{escape(resort_phone)}.</p>"
+            '<p style="line-height:1.6;">Thank you for choosing Kalitusi Nature Resort. '
+            "We look forward to making your experience memorable!</p>"
+        )
+        closing_html = (
+            '<tr><td style="padding-top:24px;color:#64736c;font-size:13px;'
+            'line-height:1.7;">Warm regards,<br><br><strong>Management Team'
+            "</strong><br><strong>KALITUSI NATURE RESORT</strong><br><br>"
+            '<a href="http://www.kalitusi.com">www.kalitusi.com</a><br>'
+            '<a href="mailto:info@kalitusi.com">info@kalitusi.com</a><br><br>'
+            "<em>Experience Nature. Enjoy Comfort. Create Memories.</em>"
+            "</td></tr>"
+        )
     html = _email_layout(
         subject,
         f"Dear {escape(name)},",
         content_html,
-        closing_html=(
-            '<tr><td style="padding-top:24px;color:#64736c;font-size:13px;'
-            'line-height:1.7;">Warm regards,<br><br><strong>Management Team'
-            "</strong><br><strong>KALITUSI NATURE RESORT</strong><br><br>"
-            f"<a href=\"{escape_html(website, quote=True)}\">"
-            f"{escape(website)}</a><br>"
-            '<a href="mailto:info@kalitusi.com">info@kalitusi.com</a><br>'
-            f"{escape(resort_phone)}<br><br>"
-            "<em>Experience nature. Enjoy comfort. Create memories.</em>"
-            "</td></tr>"
-        ),
+        closing_html=closing_html,
     )
     return subject, message, html
 
