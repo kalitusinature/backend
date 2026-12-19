@@ -1090,6 +1090,11 @@ class SalesDocument(models.Model):
 
 
 class SalesDocumentLine(models.Model):
+    class ChargeMode(models.TextChoices):
+        QUANTITY = "quantity", "Quantity"
+        DAYS_NIGHTS = "days_nights", "Days/Nights"
+        ONE_TIME = "one_time", "One-time"
+
     document = models.ForeignKey(
         SalesDocument, on_delete=models.CASCADE, related_name="items"
     )
@@ -1103,6 +1108,11 @@ class SalesDocumentLine(models.Model):
     description = models.CharField(max_length=160)
     quantity = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(999)]
+    )
+    charge_mode = models.CharField(
+        max_length=16,
+        choices=ChargeMode.choices,
+        default=ChargeMode.QUANTITY,
     )
     unit_cost_ugx = models.PositiveIntegerField()
     line_total_ugx = models.PositiveIntegerField()

@@ -1191,6 +1191,23 @@ class StaffSalesDocumentListCreate(StaffApiMixin, APIView):
         )
 
 
+class StaffInvoiceResponsiblePeople(StaffApiMixin, APIView):
+    def get(self, request):
+        users = User._default_manager.filter(
+            is_staff=True,
+            is_active=True,
+        ).order_by("first_name", "last_name", "username")
+        return Response(
+            [
+                {
+                    "id": user.pk,
+                    "name": user.get_full_name().strip() or user.get_username(),
+                }
+                for user in users
+            ]
+        )
+
+
 def _reverse_sales_document_journal_entries(order, payment_ids, actor):
     from purchasing.models import JournalEntry
     from purchasing.services import create_journal_entry

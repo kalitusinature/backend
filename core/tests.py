@@ -4853,6 +4853,102 @@ class StaffSalesDocumentApiTests(TestCase):
         self.assertEqual(response.data["start_date"], arrival.isoformat())
         self.assertEqual(response.data["end_date"], departure.isoformat())
 
+    def test_others_saves_vehicle_and_responsible_person_details_and_charge_mode(self):
+        self.login_as_staff()
+        arrival = date.today() + timedelta(days=7)
+        departure = arrival + timedelta(days=2)
+        responsible_person = get_user_model().objects.create_user(
+            username="camping-lead",
+            first_name="Camping",
+            last_name="Lead",
+            is_staff=True,
+        )
+
+        response = self.client.post(
+            "/api/v1/staff/invoices/others/",
+            self.payload(
+                start_date=arrival.isoformat(),
+                end_date=departure.isoformat(),
+                booking_details={
+                    "number_of_people": "3",
+                    "responsible_person_id": responsible_person.pk,
+                    "vehicles": [
+                        {
+                            "registration_number": "UAA 123A",
+                            "has_rooftop_tent": True,
+                            "rooftop_tents": 1,
+                        }
+                    ],
+                },
+                items=[
+                    {
+                        "description": "Camping site",
+                        "quantity": 2,
+                        "unit_cost_ugx": 50000,
+                        "charge_mode": "days_nights",
+                    }
+                ],
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        document = SalesDocument.objects.get(pk=response.data["id"])
+        self.assertEqual(
+            document.booking_details["responsible_person_name"],
+            "Camping Lead",
+        )
+        self.assertEqual(
+            document.booking_details["vehicles"][0]["registration_number"],
+            "UAA 123A",
+        )
+        self.assertEqual(response.data["items"][0]["charge_mode"], "days_nights")
+
+    def test_others_rejects_invalid_rooftop_tent_count(self):
+        self.login_as_staff()
+        arrival = date.today() + timedelta(days=7)
+        departure = arrival + timedelta(days=2)
+
+        response = self.client.post(
+            "/api/v1/staff/invoices/others/",
+            self.payload(
+                start_date=arrival.isoformat(),
+                end_date=departure.isoformat(),
+                booking_details={
+                    "vehicles": [
+                        {
+                            "registration_number": "UAA 123A",
+                            "has_rooftop_tent": True,
+                            "rooftop_tents": "one",
+                        }
+                    ],
+                },
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("booking_details", response.data)
+
+    def test_staff_can_fetch_names_for_responsible_person_selector(self):
+        self.login_as_staff()
+        person = get_user_model().objects.create_user(
+            username="activity-lead",
+            first_name="Activity",
+            last_name="Lead",
+            is_staff=True,
+        )
+
+        response = self.client.get(
+            "/api/v1/staff/invoices/others/responsible-people/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            {"id": person.pk, "name": "Activity Lead"},
+            response.data,
+        )
+
     @override_settings(RESEND_API_KEY="test-resend-key", DEFAULT_FROM_EMAIL="")
     def test_others_invoice_creation_sends_booking_confirmation(self):
         self.login_as_staff()

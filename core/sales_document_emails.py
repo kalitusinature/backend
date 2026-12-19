@@ -34,7 +34,66 @@ def _money(amount: int) -> str:
     return f"UGX {amount:,}"
 
 
+def _sales_line_quantity(item: SalesDocumentLine) -> str:
+    if item.charge_mode == SalesDocumentLine.ChargeMode.ONE_TIME:
+        return "One-time"
+    if item.charge_mode == SalesDocumentLine.ChargeMode.DAYS_NIGHTS:
+        unit = "night" if item.quantity == 1 else "nights"
+        return f"{item.quantity} {unit}"
+    return str(item.quantity)
+
+
 def _invoice_pdf(document: SalesDocument) -> bytes:
+    booking = document.booking_details or {}
+    vehicles = booking.get("vehicles", [])
+    booking_details = []
+    if document.category == SalesDocument.Category.OTHERS:
+        if booking.get("service_category"):
+            booking_details.append(
+                ("BOOKING TYPE", str(booking["service_category"]))
+            )
+        if booking.get("number_of_people") not in (None, ""):
+            booking_details.append(("PEOPLE", str(booking["number_of_people"])))
+        if booking.get("responsible_person_name"):
+            booking_details.append(
+                ("RESPONSIBLE PERSON", str(booking["responsible_person_name"]))
+            )
+        if isinstance(vehicles, list):
+            for index, vehicle in enumerate(vehicles, 1):
+                if not isinstance(vehicle, dict):
+                    continue
+                vehicle_label = vehicle.get("registration_number") or f"Vehicle {index}"
+                tent_count = vehicle.get("rooftop_tents", 0)
+                tent_label = (
+                    f"{tent_count} rooftop tent(s)"
+                    if vehicle.get("has_rooftop_tent")
+                    else "No rooftop tent"
+                )
+                booking_details.append(
+                    (f"VEHICLE {index}", f"{vehicle_label} · {tent_label}")
+                )
+        elif booking.get("vehicles") not in (None, ""):
+            booking_details.append(
+                ("4X4 VEHICLES", str(booking["vehicles"]))
+            )
+        if booking.get("rooftop_tents") not in (None, ""):
+            booking_details.append(
+                ("ROOFTOP TENTS", str(booking["rooftop_tents"]))
+            )
+        if booking.get("equipment"):
+            booking_details.append(("EQUIPMENT / SERVICES", str(booking["equipment"])))
+        if booking.get("special_instructions"):
+            booking_details.append(
+                ("SPECIAL INSTRUCTIONS", str(booking["special_instructions"]))
+            )
+        if booking.get("payment_received_date"):
+            booking_details.append(
+                ("PAYMENT RECEIVED DATE", str(booking["payment_received_date"]))
+            )
+        if booking.get("payment_reference"):
+            booking_details.append(
+                ("PAYMENT REFERENCE", str(booking["payment_reference"]))
+            )
     date_label = (
         f"{format_document_date(document.start_date)} – "
         f"{format_document_date(document.end_date)}"
@@ -55,7 +114,7 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
         items=[
             DocumentPDFLine(
                 description=item.description,
-                quantity=str(item.quantity),
+                quantity=_sales_line_quantity(item),
                 unit_cost_ugx=item.unit_cost_ugx,
                 line_total_ugx=item.line_total_ugx,
             )
@@ -64,6 +123,7 @@ def _invoice_pdf(document: SalesDocument) -> bytes:
         total_ugx=document.total_ugx,
         amount_paid_ugx=document.amount_paid_ugx,
         note=document.note,
+        receipt_details=booking_details,
         show_booking_dates=document.category == SalesDocument.Category.OTHERS,
         arrival_date=document.start_date,
         departure_date=document.end_date,
@@ -90,6 +150,8 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
     balance = max(document.total_ugx - document.amount_paid_ugx, 0)
     due_date = _format_date(document.due_date)
     if document.category == SalesDocument.Category.OTHERS:
+        if booking.get("service_category"):
+            details.append(("Booking type", str(booking["service_category"])))
         subject = f"Booking Confirmation – Kalitusi Nature Resort | {document.number}"
     else:
         subject = "Your Reservation Invoice | Kalitusi Nature Resort"
@@ -105,11 +167,33 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         ("Number of Guests", guests),
     ]
     if document.category == SalesDocument.Category.OTHERS:
-        details.extend([
-            ("Number of 4x4 Vehicles", str(booking.get("vehicles", "Not specified"))),
-            ("Rooftop Tents", str(booking.get("rooftop_tents", "Not specified"))),
-            ("Camping Equipment / Services", str(booking.get("equipment", "None"))),
-        ])
+        if booking.get("responsible_person_name"):
+            details.append(("Responsible Person", str(booking["responsible_person_name"])))
+        vehicles = booking.get("vehicles", [])
+        if isinstance(vehicles, list):
+            for index, vehicle in enumerate(vehicles, 1):
+                if not isinstance(vehicle, dict):
+                    continue
+                identifier = vehicle.get("registration_number") or f"Vehicle {index}"
+                tent_count = vehicle.get("rooftop_tents", 0)
+                tents = (
+                    f"{tent_count} rooftop tent(s)"
+                    if vehicle.get("has_rooftop_tent")
+                    else "No rooftop tent"
+                )
+                details.append((f"Vehicle {index}", f"{identifier} · {tents}"))
+        elif vehicles not in (None, ""):
+            details.append(("Number of 4x4 Vehicles", str(vehicles)))
+        if booking.get("rooftop_tents") not in (None, ""):
+            details.append(("Rooftop Tents", str(booking["rooftop_tents"])))
+        if booking.get("equipment"):
+            details.append(("Camping Equipment / Services", str(booking["equipment"])))
+        if booking.get("special_instructions"):
+            details.append(("Special instructions", str(booking["special_instructions"])))
+        if booking.get("payment_received_date"):
+            details.append(("Payment received date", str(booking["payment_received_date"])))
+        if booking.get("payment_reference"):
+            details.append(("Payment reference", str(booking["payment_reference"])))
     detail_rows = "".join(
         '<tr><td style="padding:8px;border-bottom:1px solid #e6ece8;">'
         f"<strong>{escape(label)}</strong></td>"
@@ -122,7 +206,7 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         "<tr>"
         '<td style="padding:8px;border-bottom:1px solid #e6ece8;">'
         f"{escape(item.description)}</td>"
-        f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{item.quantity}</td>'
+        f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{escape(_sales_line_quantity(item))}</td>'
         f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{escape(_money(item.unit_cost_ugx))}</td>'
         f'<td align="right" style="padding:8px;border-bottom:1px solid #e6ece8;">{escape(_money(item.line_total_ugx))}</td>'
         "</tr>"
@@ -141,7 +225,7 @@ def _invoice_email_content(document: SalesDocument) -> tuple[str, str, str]:
         else "https://www.kalitusi.com"
     )
     item_lines = "\n".join(
-        f"{item.description} | {item.quantity} | "
+        f"{item.description} | {_sales_line_quantity(item)} | "
         f"{_money(item.unit_cost_ugx)} | {_money(item.line_total_ugx)}"
         for item in items
     ) or "No itemized charges provided."

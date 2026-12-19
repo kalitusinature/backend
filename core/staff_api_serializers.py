@@ -852,6 +852,11 @@ class StaffSalesDocumentLineInputSerializer(serializers.Serializer):
     description = serializers.CharField(max_length=160)
     quantity = serializers.IntegerField(min_value=1, max_value=999)
     unit_cost_ugx = serializers.IntegerField(min_value=0, max_value=2_147_483_647)
+    charge_mode = serializers.ChoiceField(
+        choices=SalesDocumentLine.ChargeMode.choices,
+        required=False,
+        default=SalesDocumentLine.ChargeMode.QUANTITY,
+    )
     product_id = serializers.PrimaryKeyRelatedField(
         source="product",
         queryset=Product.objects.all(),
@@ -919,7 +924,14 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
         elif category == SalesDocument.Category.OTHERS:
             if reservation or lodge:
                 errors["category"] = "Others documents cannot include cottage or reservation records."
-            booking_details = attrs.get("booking_details") or {}
+            booking_details = attrs.get("booking_details", {})
+            if booking_details is None:
+                booking_details = {}
+                attrs["booking_details"] = booking_details
+            if not isinstance(booking_details, dict):
+                errors["booking_details"] = "Booking details must be an object."
+                booking_details = {}
+                attrs["booking_details"] = booking_details
             for field, booking_key in (
                 ("start_date", "arrival_date"),
                 ("end_date", "departure_date"),
@@ -941,6 +953,126 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                     errors["end_date"] = "Departure date is required."
             elif start_date and end_date and end_date <= start_date:
                 errors["end_date"] = "Departure must be after arrival."
+            booking_details = attrs.get("booking_details", {})
+            staff_id = booking_details.get("responsible_person_id")
+            if staff_id not in (None, ""):
+                try:
+                    staff_id = serializers.IntegerField(min_value=1).run_validation(
+                        staff_id
+                    )
+                except serializers.ValidationError:
+                    errors["booking_details"] = (
+                        "Choose an active staff member as the responsible person."
+                    )
+                else:
+                    staff_member = User._default_manager.filter(
+                        pk=staff_id,
+                        is_staff=True,
+                        is_active=True,
+                    ).first()
+                    if not staff_member:
+                        errors["booking_details"] = (
+                            "Choose an active staff member as the responsible person."
+                        )
+                    else:
+                        booking_details["responsible_person_id"] = staff_member.pk
+                        booking_details["responsible_person_name"] = (
+                            staff_member.get_full_name().strip()
+                            or staff_member.get_username()
+                        )
+            else:
+                booking_details.pop("responsible_person_name", None)
+            payment_reference = booking_details.get("payment_reference", "")
+            if not isinstance(payment_reference, str) or len(payment_reference) > 100:
+                errors["booking_details"] = (
+                    "Payment reference must be 100 characters or fewer."
+                )
+            payment_date = booking_details.get("payment_received_date")
+            if payment_date not in (None, ""):
+                try:
+                    booking_details["payment_received_date"] = (
+                        serializers.DateField().run_validation(payment_date).isoformat()
+                    )
+                except serializers.ValidationError:
+                    errors["booking_details"] = "Enter a valid payment received date."
+            vehicles = booking_details.get("vehicles", [])
+            if not isinstance(vehicles, list):
+                legacy_vehicle_count = vehicles
+                legacy_tent_count = booking_details.get("rooftop_tents", "")
+                if (
+                    legacy_vehicle_count not in (None, "")
+                    and (
+                        isinstance(legacy_vehicle_count, bool)
+                        or not str(legacy_vehicle_count).isdecimal()
+                        or int(legacy_vehicle_count) > 20
+                    )
+                ):
+                    errors["booking_details"] = (
+                        "Enter a whole vehicle count from 0 to 20."
+                    )
+                if (
+                    legacy_tent_count not in (None, "")
+                    and (
+                        isinstance(legacy_tent_count, bool)
+                        or not str(legacy_tent_count).isdecimal()
+                        or int(legacy_tent_count) > 99
+                    )
+                ):
+                    errors["booking_details"] = (
+                        "Enter a whole rooftop-tent count from 0 to 99."
+                    )
+            elif len(vehicles) > 20 or any(
+                not isinstance(vehicle, dict) for vehicle in vehicles
+            ):
+                errors["booking_details"] = "Enter up to 20 valid vehicle records."
+            else:
+                for vehicle in vehicles:
+                    registration = vehicle.get("registration_number", "")
+                    if not isinstance(registration, str) or len(registration) > 40:
+                        errors["booking_details"] = (
+                            "Vehicle registration or identifier must be 40 characters or fewer."
+                        )
+                        break
+                    if not isinstance(vehicle.get("has_rooftop_tent", False), bool):
+                        errors["booking_details"] = (
+                            "Select Yes or No for each vehicle's rooftop tent."
+                        )
+                        break
+                    tent_count = vehicle.get("rooftop_tents", 0)
+                    if (
+                        not isinstance(tent_count, int)
+                        or isinstance(tent_count, bool)
+                        or tent_count < 0
+                        or tent_count > 99
+                        or (
+                            vehicle.get("has_rooftop_tent", False)
+                            and tent_count < 1
+                        )
+                        or (
+                            not vehicle.get("has_rooftop_tent", False)
+                            and tent_count != 0
+                        )
+                    ):
+                        errors["booking_details"] = (
+                            "Rooftop tent counts must be between 0 and 99."
+                        )
+                        break
+            if start_date and end_date and end_date > start_date:
+                booking_nights = (end_date - start_date).days
+                if any(
+                    item["charge_mode"] == SalesDocumentLine.ChargeMode.ONE_TIME
+                    and item["quantity"] != 1
+                    for item in attrs["items"]
+                ):
+                    errors["items"] = "One-time charges must have a quantity of one."
+                if any(
+                    item["charge_mode"] == SalesDocumentLine.ChargeMode.DAYS_NIGHTS
+                    and item["quantity"] != booking_nights
+                    for item in attrs["items"]
+                ):
+                    errors["items"] = (
+                        "Days/Nights quantities must match the booking dates."
+                    )
         else:
             if reservation:
                 if lodge and lodge.pk != reservation.lodge_id:
@@ -1000,6 +1132,7 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                     description=item["description"],
                     quantity=item["quantity"],
                     unit_cost_ugx=item["unit_cost_ugx"],
+                    charge_mode=item["charge_mode"],
                     line_total_ugx=item["quantity"] * item["unit_cost_ugx"],
                 )
                 for item in items
@@ -1019,8 +1152,21 @@ class StaffSalesDocumentCreateSerializer(serializers.Serializer):
                 account=cash_account,
                 transaction_type=CashFinanceTransaction.TransactionType.RECEIPT,
                 idempotency_key=f"sales-document:{document.pk}",
-                transaction_date=document.document_date,
-                description=f"Receipt recorded for sales document {document.pk}",
+                transaction_date=(
+                    serializers.DateField().run_validation(
+                        document.booking_details.get("payment_received_date")
+                    )
+                    if document.booking_details.get("payment_received_date")
+                    else document.document_date
+                ),
+                description=(
+                    f"Receipt recorded for sales document {document.pk}"
+                    + (
+                        f" · Ref {document.booking_details['payment_reference']}"
+                        if document.booking_details.get("payment_reference")
+                        else ""
+                    )
+                ),
                 amount=document.amount_paid_ugx,
                 actor=self.context["request"].user,
                 related_party=document.customer_name,
@@ -1038,6 +1184,7 @@ class StaffSalesDocumentLineSerializer(serializers.ModelSerializer):
             "product_id",
             "description",
             "quantity",
+            "charge_mode",
             "unit_cost_ugx",
             "line_total_ugx",
         )

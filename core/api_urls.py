@@ -87,6 +87,7 @@ from .staff_api_views import (
     StaffReservationUpdate,
     StaffSalesDocumentListCreate,
     StaffSalesDocumentDetail,
+    StaffInvoiceResponsiblePeople,
     StaffCottageInvoiceEmailResend,
     StaffPushSubscriptionView,
     StaffPushVapidPublicKey,
@@ -513,6 +514,11 @@ urlpatterns = [
         "staff/invoices/others/",
         StaffSalesDocumentListCreate.as_view(category="others"),
         name="staff_api_others_invoices",
+    ),
+    path(
+        "staff/invoices/others/responsible-people/",
+        StaffInvoiceResponsiblePeople.as_view(),
+        name="staff_api_invoice_responsible_people",
     ),
     path(
         "staff/invoices/others/<int:pk>/",
