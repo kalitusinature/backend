@@ -2270,6 +2270,51 @@ class EmployeeSelfServiceApiTests(TestCase):
         )
         self.assertEqual(attendance_write.status_code, 405)
 
+    def test_self_service_is_available_to_staff_without_a_role_but_not_superusers(self):
+        unassigned_user = get_user_model().objects.create_user(
+            username="self-service-unassigned",
+            password="employee-password",
+            is_staff=True,
+        )
+        FinanceEmployee.objects.create(
+            name="Unassigned Self Service Employee",
+            employee_number="ESS-003",
+            user=unassigned_user,
+        )
+        unassigned_client = APIClient()
+        unassigned_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=unassigned_user).key}"
+            )
+        )
+
+        page_access = unassigned_client.get("/api/v1/staff/page-access/")
+        self.assertIn("employee-self-service", page_access.data["pages"])
+        overview = unassigned_client.get(
+            "/api/v1/staff/purchasing/employee-self-service/"
+        )
+        self.assertEqual(overview.status_code, 200, overview.data)
+
+        superuser = get_user_model().objects.create_superuser(
+            username="self-service-superuser",
+            password="superuser-password",
+            email="self-service-superuser@example.com",
+        )
+        superuser_client = APIClient()
+        superuser_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=superuser).key}"
+            )
+        )
+        superuser_access = superuser_client.get("/api/v1/staff/page-access/")
+        self.assertNotIn("employee-self-service", superuser_access.data["pages"])
+        self.assertEqual(
+            superuser_client.get(
+                "/api/v1/staff/purchasing/employee-self-service/"
+            ).status_code,
+            403,
+        )
+
     def test_manager_can_open_a_specific_employee_leave_request(self):
         start = timezone.localdate() + timedelta(days=5)
         submitted = self.employee_client.post(

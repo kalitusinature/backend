@@ -2955,6 +2955,7 @@ class StaffApiTests(TestCase):
         self.client.force_authenticate(role_admin)
         matrix = self.client.get("/api/v1/staff/account-roles/page-access/")
         self.assertEqual(matrix.status_code, 200)
+        self.assertNotIn("employee-self-service", matrix.data["pages"])
         created_role = self.client.post(
             "/api/v1/staff/account-roles/",
             {"name": " Receptionist "},

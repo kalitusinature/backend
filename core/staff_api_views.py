@@ -639,7 +639,9 @@ class StaffRolePageAccess(StaffApiMixin, APIView):
             user_count=Count("user", distinct=True),
             permission_count=Count("permissions", distinct=True),
         ).order_by("name")
-        grants = StaffRolePageGrant.objects.values_list("group_id", "page_id")
+        grants = StaffRolePageGrant.objects.filter(
+            page_id__in=PAGE_ACCESS_IDS - SUPERUSER_ONLY_PAGE_IDS
+        ).values_list("group_id", "page_id")
         pages_by_group = {}
         for group_id, page_id in grants:
             pages_by_group.setdefault(group_id, []).append(page_id)

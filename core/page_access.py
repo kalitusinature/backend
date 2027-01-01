@@ -18,7 +18,6 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "staff", "label": "Staff Management"},
     {"id": "staff-requests", "label": "Staff Requests"},
     {"id": "attendance", "label": "Attendance"},
-    {"id": "employee-self-service", "label": "Employee Self-Service"},
     {"id": "tasks", "label": "Staff Tasks"},
     {"id": "payroll", "label": "Payroll"},
     {"id": "finance", "label": "Finance & Accounting"},
@@ -130,12 +129,12 @@ def page_access_for_request(request):
 
 def effective_page_access(user):
     if user.is_superuser:
-        return set(PAGE_ACCESS_IDS) | {"account"}
+        return (set(PAGE_ACCESS_IDS) - {"employee-self-service"}) | {"account"}
 
     if StaffProfile.objects.filter(user=user, must_change_password=True).exists():
         return {"account"}
 
-    page_ids = {"account"}
+    page_ids = {"account", "employee-self-service"}
     group_ids = user.groups.values_list("id", flat=True)
     page_ids.update(
         StaffRolePageGrant.objects.filter(
