@@ -2315,6 +2315,46 @@ class EmployeeSelfServiceApiTests(TestCase):
             403,
         )
 
+    def test_superuser_linking_a_staff_login_enables_employee_self_service(self):
+        linked_user = get_user_model().objects.create_user(
+            username="self-service-newly-linked",
+            password="employee-password",
+            is_staff=True,
+        )
+        employee = FinanceEmployee.objects.create(
+            name="Newly Linked Employee",
+            employee_number="ESS-004",
+        )
+        administrator = get_user_model().objects.create_superuser(
+            username="self-service-link-admin",
+            password="superuser-password",
+            email="self-service-link-admin@example.com",
+        )
+        admin_client = APIClient()
+        admin_client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Token {Token.objects.create(user=administrator).key}"
+            )
+        )
+
+        link_response = admin_client.patch(
+            f"/api/v1/staff/purchasing/staff-management/employees/{employee.pk}/",
+            {"user_id": linked_user.pk},
+            format="json",
+        )
+        self.assertEqual(link_response.status_code, 200, link_response.data)
+        self.assertEqual(link_response.data["user_id"], linked_user.pk)
+
+        linked_client = APIClient()
+        linked_client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=linked_user).key}"
+        )
+        overview = linked_client.get(
+            "/api/v1/staff/purchasing/employee-self-service/"
+        )
+        self.assertEqual(overview.status_code, 200, overview.data)
+        self.assertEqual(overview.data["employee"]["id"], employee.pk)
+
     def test_manager_can_open_a_specific_employee_leave_request(self):
         start = timezone.localdate() + timedelta(days=5)
         submitted = self.employee_client.post(
