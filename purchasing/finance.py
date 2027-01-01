@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from io import BytesIO, StringIO
 import csv
 
-from django.db import transaction
+from django.db import IntegrityError, connection, models, transaction
 from django.db.models import (
     DecimalField,
     ExpressionWrapper,
@@ -54,6 +54,8 @@ from .models import (
     FinanceExpenseCategory,
     FinanceAccount,
     FarmProductionRecord,
+    GoodsReceipt,
+    InventoryStockMovement,
     JournalEntry,
     JournalLine,
     LiabilityPayment,
@@ -63,6 +65,7 @@ from .models import (
     PayrollAttendanceAudit,
     PayrollLine,
     PayrollPeriod,
+    PurchaseReturn,
     StaffTask,
     PaymentAllocation,
     PurchasingItem,
@@ -71,7 +74,13 @@ from .models import (
     SupplierCreditNote,
     SupplierPayment,
 )
-from .permissions import ACCOUNTANT, MANAGER, PURCHASING_ROLES, PurchasingRolePermission
+from .permissions import (
+    ACCOUNTANT,
+    MANAGER,
+    PURCHASING_ROLES,
+    PurchasingRolePermission,
+    PurchasingSuperuserPermission,
+)
 from .services import (
     create_journal_entry,
     record_cash_finance_transaction,
@@ -449,6 +458,264 @@ class FinanceAPIView(APIView):
     required_roles = PURCHASING_ROLES
 
 
+FINANCE_DELETE_MODELS = {
+    "account": FinanceAccount,
+    "cash-account": CashFinanceAccount,
+    "transaction": ManualFinanceTransaction,
+    "cash-transaction": CashFinanceTransaction,
+    "asset": FixedBusinessAsset,
+    "liability": BusinessLiability,
+    "employee": FinanceEmployee,
+    "payroll": PayrollPeriod,
+    "livestock": LivestockFinanceAsset,
+    "production": FarmProductionRecord,
+    "journal": JournalEntry,
+    "period": AccountingPeriod,
+}
+
+JOURNAL_SOURCE_MODELS = {
+    JournalEntry.SourceType.GOODS_RECEIPT: (GoodsReceipt,),
+    JournalEntry.SourceType.SUPPLIER_INVOICE: (SupplierInvoice,),
+    JournalEntry.SourceType.SUPPLIER_PAYMENT: (SupplierPayment,),
+    JournalEntry.SourceType.PAYMENT_REVERSAL: (SupplierPayment,),
+    JournalEntry.SourceType.PURCHASE_RETURN: (PurchaseReturn,),
+    JournalEntry.SourceType.INVENTORY_MOVEMENT: (InventoryStockMovement,),
+    JournalEntry.SourceType.MANUAL_TRANSACTION: (ManualFinanceTransaction,),
+    JournalEntry.SourceType.CASH_TRANSACTION: (CashFinanceTransaction,),
+    JournalEntry.SourceType.FIXED_ASSET_PURCHASE: (FixedBusinessAsset,),
+    JournalEntry.SourceType.FIXED_ASSET_DEPRECIATION: (FixedAssetDepreciation,),
+    JournalEntry.SourceType.LIABILITY_PAYMENT: (LiabilityPayment,),
+    JournalEntry.SourceType.PAYROLL: (PayrollPeriod,),
+    JournalEntry.SourceType.LIVESTOCK_PURCHASE: (LivestockFinanceAsset,),
+    JournalEntry.SourceType.FARM_PRODUCTION: (FarmProductionRecord,),
+}
+
+MODEL_JOURNAL_SOURCES = {}
+for _source_type, _models in JOURNAL_SOURCE_MODELS.items():
+    for _model in _models:
+        MODEL_JOURNAL_SOURCES.setdefault(_model, []).append(_source_type)
+
+
+def _fallback_finance_account(account_type, excluded_id):
+    account = (
+        FinanceAccount.objects.filter(account_type=account_type, is_active=True)
+        .exclude(pk=excluded_id)
+        .order_by("is_system", "code")
+        .first()
+    )
+    if account:
+        return account
+
+    code_base = f"SYS-{account_type[:5].upper()}"
+    name_base = f"System {account_type.title()} fallback"
+    suffix = 1
+    while True:
+        suffix_text = "" if suffix == 1 else str(suffix)
+        code = f"{code_base[:12 - len(suffix_text)]}{suffix_text}"
+        name = f"{name_base} {suffix_text}".strip()
+        if not FinanceAccount.objects.filter(code=code).exists() and not FinanceAccount.objects.filter(name=name).exists():
+            return FinanceAccount.objects.create(
+                code=code,
+                name=name,
+                account_type=account_type,
+                is_active=True,
+                is_system=True,
+            )
+        suffix += 1
+
+
+def _preserve_finance_account_configuration(account):
+    references = (
+        (PurchasingSettings, "inventory_account"),
+        (PurchasingSettings, "grni_account"),
+        (PurchasingSettings, "payable_account"),
+        (PurchasingSettings, "cash_account"),
+        (PurchasingSettings, "bank_account"),
+        (PurchasingSettings, "expense_account"),
+        (PurchasingSettings, "tax_asset_account"),
+        (PurchasingSettings, "cogs_account"),
+        (PurchasingSettings, "sales_revenue_account"),
+        (PurchasingSettings, "accounts_receivable_account"),
+        (PurchasingSettings, "sales_tax_liability_account"),
+        (PurchasingItem, "expense_account"),
+        (FinanceExpenseCategory, "account"),
+    )
+    matching = [
+        (model, field_name)
+        for model, field_name in references
+        if model.objects.filter(**{f"{field_name}_id": account.pk}).exists()
+    ]
+    if not matching:
+        return
+
+    replacement = _fallback_finance_account(account.account_type, account.pk)
+    for model, field_name in matching:
+        model.objects.filter(**{f"{field_name}_id": account.pk}).update(
+            **{f"{field_name}_id": replacement.pk}
+        )
+
+
+def _finance_deletion_graph(record):
+    pending = [record]
+    collected = {}
+    seen = set()
+
+    while pending:
+        instance = pending.pop()
+        identity = (instance._meta.label_lower, instance.pk)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        model = type(instance)
+        collected.setdefault(model, set()).add(instance.pk)
+
+        if isinstance(instance, FinanceAccount):
+            _preserve_finance_account_configuration(instance)
+
+        if isinstance(instance, JournalEntry):
+            for source_model in JOURNAL_SOURCE_MODELS.get(instance.source_type, ()):
+                source = source_model._base_manager.filter(pk=instance.source_id).first()
+                if source:
+                    pending.append(source)
+        else:
+            for source_type in MODEL_JOURNAL_SOURCES.get(model, ()):
+                pending.extend(
+                    JournalEntry.objects.filter(
+                        source_type=source_type,
+                        source_id=instance.pk,
+                    )
+                )
+
+        journal_entry_id = getattr(instance, "journal_entry_id", None)
+        if journal_entry_id:
+            entry = JournalEntry.objects.filter(pk=journal_entry_id).first()
+            if entry:
+                pending.append(entry)
+
+        if isinstance(instance, JournalLine):
+            pending.append(instance.entry)
+        if isinstance(instance, PayrollLine):
+            pending.append(instance.payroll)
+        if isinstance(instance, EmployeeRequestDisbursement):
+            pending.append(instance.request)
+        if isinstance(instance, EmployeeAdvanceRepayment):
+            pending.extend((instance.request, instance.payroll_line))
+        if isinstance(instance, FarmProductionRecord) and instance.movement_id:
+            movement = InventoryStockMovement.objects.filter(
+                pk=instance.movement_id
+            ).first()
+            if movement:
+                pending.append(movement)
+        if isinstance(instance, SupplierPayment):
+            pending.extend(
+                CashFinanceTransaction.objects.filter(
+                    idempotency_key__in=(
+                        f"supplier-payment:{instance.pk}",
+                        f"supplier-payment-reversal:{instance.pk}",
+                    )
+                )
+            )
+
+        for field in instance._meta.many_to_many:
+            through_model = field.remote_field.through
+            pending.extend(
+                through_model._base_manager.filter(
+                    **{f"{field.m2m_field_name()}_id": instance.pk}
+                ).iterator()
+            )
+
+        for relation in instance._meta.related_objects:
+            if relation.many_to_many:
+                field = relation.field
+                through_model = field.remote_field.through
+                pending.extend(
+                    through_model._base_manager.filter(
+                        **{f"{field.m2m_reverse_field_name()}_id": instance.pk}
+                    ).iterator()
+                )
+                continue
+            if not (relation.one_to_many or relation.one_to_one):
+                continue
+            related_model = relation.related_model
+            if related_model._meta.app_label != "purchasing":
+                continue
+            if related_model is PurchasingSettings:
+                continue
+            field = relation.field
+            related = related_model._base_manager.filter(
+                **{
+                    field.name: field.target_field.value_from_object(instance),
+                }
+            )
+            if field.remote_field.on_delete is models.SET_NULL:
+                related.update(**{field.name: None})
+                continue
+            pending.extend(related.iterator())
+
+    return collected
+
+
+def _defer_finance_delete_constraints():
+    if not connection.features.can_defer_constraint_checks:
+        raise ValidationError(
+            {"detail": "This database cannot safely cascade linked finance records."}
+        )
+    with connection.cursor() as cursor:
+        if connection.vendor == "postgresql":
+            cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+        elif connection.vendor == "sqlite":
+            cursor.execute("PRAGMA defer_foreign_keys = ON")
+        else:
+            raise ValidationError(
+                {"detail": "This database cannot safely cascade linked finance records."}
+            )
+
+
+class FinanceRecordDelete(FinanceAPIView):
+    permission_classes = (PurchasingSuperuserPermission,)
+
+    def delete(self, request, record_type, pk):
+        if request.data.get("confirmation") != "DELETE":
+            raise ValidationError(
+                {"confirmation": "Type DELETE to confirm permanent record removal."}
+            )
+        model = FINANCE_DELETE_MODELS.get(record_type)
+        if model is None:
+            raise ValidationError({"record_type": "Unknown finance record type."})
+
+        try:
+            with transaction.atomic():
+                _defer_finance_delete_constraints()
+                record = model._base_manager.select_for_update().filter(pk=pk).first()
+                if not record:
+                    raise ValidationError({"detail": "Finance record not found."})
+                graph = _finance_deletion_graph(record)
+                deleted_by_model = {}
+                for related_model, ids in graph.items():
+                    deleted_by_model[related_model] = (
+                        related_model._base_manager.filter(pk__in=ids)._raw_delete(
+                            using=connection.alias
+                        )
+                    )
+        except IntegrityError as error:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "The record could not be safely removed with its linked "
+                        "records. No records were deleted."
+                    )
+                }
+            ) from error
+
+        deleted_count = sum(deleted_by_model.values())
+        return Response(
+            {
+                "deleted": deleted_count,
+                "linked_records_deleted": max(0, deleted_count - 1),
+            }
+        )
+
+
 class FinanceOverview(FinanceAPIView):
     def get(self, request):
         start_value = request.query_params.get("start")
@@ -648,7 +915,10 @@ class FinanceOverview(FinanceAPIView):
 
 class FinanceAccountView(FinanceAPIView):
     def get(self, request):
-        rows = FinanceAccount.objects.filter(is_active=True).order_by("code")
+        rows = FinanceAccount.objects.all()
+        if not request.user.is_superuser:
+            rows = rows.filter(is_active=True)
+        rows = rows.order_by("code")
         return Response(
             [
                 {

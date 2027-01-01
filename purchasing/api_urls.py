@@ -21,6 +21,7 @@ from .finance import (
     FinancePayrollPayslips,
     FinancePayrollPreview,
     FinancePeriods,
+    FinanceRecordDelete,
     FinanceReports,
 )
 from .expenses import StaffExpenseRequestDecision, StaffExpenseRequests
@@ -162,6 +163,7 @@ urlpatterns = [
     path("staff-management/positions/<int:pk>/", StaffPositionDetail.as_view(), name="staff_management_position_detail"),
     path("finance/farm/", FinanceFarm.as_view(), name="finance_farm"),
     path("finance/periods/", FinancePeriods.as_view(), name="finance_periods"),
+    path("finance/records/<str:record_type>/<int:pk>/", FinanceRecordDelete.as_view(), name="finance_record_delete"),
     path("finance/reports/", FinanceReports.as_view(), name="finance_reports"),
     path("external-orders/menu/", ExternalOrderMenu.as_view(), name="external_order_menu"),
     path("external-orders/reports/", ExternalOrderReport.as_view(), name="external_order_reports"),

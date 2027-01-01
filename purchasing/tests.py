@@ -44,6 +44,7 @@ from .models import (
     InventoryStockMovement,
     InventoryStockTransfer,
     JournalEntry,
+    JournalLine,
     ManualFinanceTransaction,
     PayrollAttendance,
     PayrollAttendanceAudit,
@@ -3856,3 +3857,137 @@ class InventoryMovementLedgerApiTests(TestCase):
             JournalEntry.objects.filter(source_type="inventory_movement").count(),
             2,
         )
+
+
+class FinanceRecordDeletionTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = get_user_model().objects.create_user(
+            username="finance-delete-admin",
+            password="admin-test-password",
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.admin).key}"
+        )
+
+    def test_admin_can_list_inactive_accounts_for_removal(self):
+        account = FinanceAccount.objects.create(
+            code="DEL000",
+            name="Inactive account",
+            account_type=FinanceAccount.AccountType.EXPENSE,
+            is_active=False,
+        )
+
+        response = self.client.get("/api/v1/staff/purchasing/finance/accounts/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn(account.pk, {row["id"] for row in response.data})
+
+    def test_account_delete_cascades_journal_and_preserves_other_accounts(self):
+        account = FinanceAccount.objects.create(
+            code="DEL001",
+            name="Deletion target",
+            account_type=FinanceAccount.AccountType.EXPENSE,
+        )
+        other_account = FinanceAccount.objects.create(
+            code="DEL002",
+            name="Unrelated account",
+            account_type=FinanceAccount.AccountType.ASSET,
+        )
+        entry = JournalEntry.objects.create(
+            source_type=JournalEntry.SourceType.MANUAL_TRANSACTION,
+            source_id=987654,
+            entry_date=timezone.localdate(),
+            memo="Deletion test journal",
+            created_by=self.admin,
+        )
+        JournalLine.objects.create(
+            entry=entry,
+            account=account,
+            description="Expense",
+            debit_ugx=Decimal("10.00"),
+        )
+        JournalLine.objects.create(
+            entry=entry,
+            account=other_account,
+            description="Offset",
+            credit_ugx=Decimal("10.00"),
+        )
+
+        response = self.client.delete(
+            f"/api/v1/staff/purchasing/finance/records/account/{account.pk}/",
+            {"confirmation": "DELETE"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["linked_records_deleted"], 3)
+        self.assertFalse(FinanceAccount.objects.filter(pk=account.pk).exists())
+        self.assertTrue(FinanceAccount.objects.filter(pk=other_account.pk).exists())
+        self.assertFalse(JournalEntry.objects.filter(pk=entry.pk).exists())
+        self.assertFalse(JournalLine.objects.filter(entry_id=entry.pk).exists())
+
+    def test_account_delete_preserves_settings_with_fallback_account(self):
+        account = FinanceAccount.objects.create(
+            code="DEL003",
+            name="Configured account",
+            account_type=FinanceAccount.AccountType.EXPENSE,
+        )
+        settings_row, _ = PurchasingSettings.objects.update_or_create(
+            pk=1,
+            defaults={
+                "inventory_account": account,
+                "grni_account": account,
+                "payable_account": account,
+                "cash_account": account,
+                "bank_account": account,
+                "expense_account": account,
+                "tax_asset_account": account,
+            },
+        )
+
+        response = self.client.delete(
+            f"/api/v1/staff/purchasing/finance/records/account/{account.pk}/",
+            {"confirmation": "DELETE"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        settings_row.refresh_from_db()
+        self.assertNotEqual(settings_row.expense_account_id, account.pk)
+        self.assertEqual(
+            FinanceAccount.objects.get(pk=settings_row.expense_account_id).account_type,
+            FinanceAccount.AccountType.EXPENSE,
+        )
+
+    def test_deletion_requires_superuser_and_explicit_confirmation(self):
+        account = FinanceAccount.objects.create(
+            code="DEL004",
+            name="Protected account",
+            account_type=FinanceAccount.AccountType.EXPENSE,
+        )
+        response = self.client.delete(
+            f"/api/v1/staff/purchasing/finance/records/account/{account.pk}/",
+            {"confirmation": "NO"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(FinanceAccount.objects.filter(pk=account.pk).exists())
+
+        manager = get_user_model().objects.create_user(
+            username="finance-delete-manager",
+            password="manager-test-password",
+            is_staff=True,
+        )
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=manager).key}"
+        )
+        forbidden = self.client.delete(
+            f"/api/v1/staff/purchasing/finance/records/account/{account.pk}/",
+            {"confirmation": "DELETE"},
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertTrue(FinanceAccount.objects.filter(pk=account.pk).exists())
