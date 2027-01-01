@@ -31,6 +31,7 @@ from .models import (
     EmployeeAdvanceRepayment,
     EmployeeRequestDisbursement,
     EmployeeSelfServiceRequest,
+    EmployeeSelfServiceRequestHistory,
     FinanceAccount,
     FinanceDepartment,
     FinanceEmployee,
@@ -62,6 +63,7 @@ from .models import (
     StaffExpenseRequest,
     StaffEmployeeAssignmentHistory,
     StaffManagementAuditLog,
+    StaffTask,
     Supplier,
     SupplierInvoice,
     SupplierPayment,
@@ -2906,7 +2908,7 @@ class StaffManagementFoundationApiTests(TestCase):
         self.assertEqual(legacy_create.status_code, 405)
         self.assertEqual(StaffManagementAuditLog.objects.count(), 4)
 
-    def test_only_superusers_can_delete_employee_records_and_history_is_preserved(self):
+    def test_only_superusers_can_delete_employee_records_and_linked_history(self):
         employee = FinanceEmployee.objects.create(
             name="Delete Candidate",
             employee_number="KAL-EMP-DELETE-001",
@@ -2938,23 +2940,160 @@ class StaffManagementFoundationApiTests(TestCase):
         )
         self.assertEqual(audit.details["employee_number"], "KAL-EMP-DELETE-001")
 
+        linked_user = get_user_model().objects.create_user(
+            username="linked-delete-employee",
+            password="linked-password",
+            is_staff=True,
+        )
         protected_employee = FinanceEmployee.objects.create(
             name="Protected Employee",
             employee_number="KAL-EMP-DELETE-002",
+            user=linked_user,
         )
         StaffEmployeeAssignmentHistory.objects.create(
             employee=protected_employee,
             actor=owner,
             reason="Initial assignment",
         )
-        rejected = owner_client.delete(
+        attendance = PayrollAttendance.objects.create(
+            employee=protected_employee,
+            work_date=date(2090, 1, 2),
+            status=PayrollAttendance.Status.PRESENT,
+            created_by=owner,
+            updated_by=owner,
+        )
+        attendance_audit = PayrollAttendanceAudit.objects.create(
+            attendance=attendance,
+            actor=owner,
+            new_values={"status": PayrollAttendance.Status.PRESENT},
+        )
+        payroll = PayrollPeriod.objects.create(
+            name="Employee deletion payroll",
+            start_date=date(2090, 1, 1),
+            end_date=date(2090, 1, 31),
+            created_by=owner,
+        )
+        payroll_line = PayrollLine.objects.create(
+            payroll=payroll,
+            employee=protected_employee,
+            basic_salary_ugx=Decimal("100000.00"),
+            net_salary_ugx=Decimal("100000.00"),
+        )
+        colleague = FinanceEmployee.objects.create(
+            name="Colleague Employee",
+            employee_number="KAL-EMP-DELETE-003",
+        )
+        colleague_payroll_line = PayrollLine.objects.create(
+            payroll=payroll,
+            employee=colleague,
+            basic_salary_ugx=Decimal("200000.00"),
+            net_salary_ugx=Decimal("200000.00"),
+        )
+        journal_entry = JournalEntry.objects.create(
+            source_type=JournalEntry.SourceType.PAYROLL,
+            source_id=payroll.pk,
+            memo="Employee deletion payroll",
+            created_by=owner,
+        )
+        payroll.journal_entry = journal_entry
+        payroll.save(update_fields=("journal_entry",))
+        account = FinanceAccount.objects.create(
+            code="DEL-EMP-EXP",
+            name="Employee deletion expense",
+            account_type="expense",
+        )
+        journal_line = JournalLine.objects.create(
+            entry=journal_entry,
+            account=account,
+            debit_ugx=Decimal("100000.00"),
+        )
+        task = StaffTask.objects.create(
+            title="Employee deletion task",
+            employee=protected_employee,
+            due_date=date(2090, 1, 2),
+            allotted_hours=Decimal("1.00"),
+            payroll_line=payroll_line,
+            created_by=owner,
+        )
+        request = EmployeeSelfServiceRequest.objects.create(
+            employee=protected_employee,
+            request_type=EmployeeSelfServiceRequest.RequestType.SALARY_ADVANCE,
+            amount_requested_ugx=Decimal("10000.00"),
+            reason="Emergency",
+        )
+        request_history = EmployeeSelfServiceRequestHistory.objects.create(
+            request=request,
+            actor=owner,
+            action="submitted",
+        )
+
+        deleted_with_history = owner_client.delete(
             f"/api/v1/staff/purchasing/staff-management/employees/{protected_employee.pk}/"
         )
-        self.assertEqual(rejected.status_code, 409, rejected.data)
-        self.assertTrue(
-            FinanceEmployee.objects.filter(pk=protected_employee.pk).exists()
+        self.assertEqual(
+            deleted_with_history.status_code, 204, deleted_with_history.data
         )
         self.assertFalse(
+            FinanceEmployee.objects.filter(pk=protected_employee.pk).exists()
+        )
+        self.assertTrue(get_user_model().objects.filter(pk=linked_user.pk).exists())
+        for model, record_id in (
+            (StaffEmployeeAssignmentHistory, None),
+            (PayrollAttendance, attendance.pk),
+            (PayrollAttendanceAudit, attendance_audit.pk),
+            (PayrollLine, payroll_line.pk),
+            (StaffTask, task.pk),
+            (EmployeeSelfServiceRequest, request.pk),
+            (EmployeeSelfServiceRequestHistory, request_history.pk),
+        ):
+            if record_id is None:
+                self.assertFalse(
+                    model.objects.filter(employee=protected_employee).exists()
+                )
+            else:
+                self.assertFalse(
+                    model.objects.filter(pk=record_id).exists(), model.__name__
+                )
+        self.assertTrue(PayrollPeriod.objects.filter(pk=payroll.pk).exists())
+        self.assertTrue(
+            PayrollLine.objects.filter(pk=colleague_payroll_line.pk).exists()
+        )
+        self.assertTrue(JournalEntry.objects.filter(pk=journal_entry.pk).exists())
+        self.assertTrue(JournalLine.objects.filter(pk=journal_line.pk).exists())
+        self.assertTrue(FinanceAccount.objects.filter(pk=account.pk).exists())
+
+        solo_employee = FinanceEmployee.objects.create(
+            name="Solo Payroll Employee",
+            employee_number="KAL-EMP-DELETE-004",
+        )
+        solo_payroll = PayrollPeriod.objects.create(
+            name="Solo employee payroll",
+            start_date=date(2091, 1, 1),
+            end_date=date(2091, 1, 31),
+            created_by=owner,
+        )
+        PayrollLine.objects.create(
+            payroll=solo_payroll,
+            employee=solo_employee,
+            basic_salary_ugx=Decimal("100000.00"),
+            net_salary_ugx=Decimal("100000.00"),
+        )
+        solo_journal = JournalEntry.objects.create(
+            source_type=JournalEntry.SourceType.PAYROLL,
+            source_id=solo_payroll.pk,
+            memo="Solo employee payroll",
+            created_by=owner,
+        )
+        solo_payroll.journal_entry = solo_journal
+        solo_payroll.save(update_fields=("journal_entry",))
+        deleted_solo = owner_client.delete(
+            f"/api/v1/staff/purchasing/staff-management/employees/{solo_employee.pk}/"
+        )
+        self.assertEqual(deleted_solo.status_code, 204, deleted_solo.data)
+        self.assertFalse(PayrollPeriod.objects.filter(pk=solo_payroll.pk).exists())
+        self.assertFalse(JournalEntry.objects.filter(pk=solo_journal.pk).exists())
+
+        self.assertTrue(
             StaffManagementAuditLog.objects.filter(
                 actor=owner,
                 action="deleted",

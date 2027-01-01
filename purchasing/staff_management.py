@@ -3,7 +3,6 @@ from decimal import Decimal, InvalidOperation
 from django.core.validators import URLValidator, validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models.deletion import ProtectedError
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
@@ -19,6 +18,7 @@ from rest_framework.views import APIView
 
 from core.models import StaffProfile
 from core.page_access import page_access_for_request, user_has_page_access
+from .finance import delete_purchasing_record_graph
 from .models import (
     FinanceDepartment,
     FinanceEmployee,
@@ -716,14 +716,16 @@ class StaffEmployeeDetail(StaffManagementAPIView):
                     pk=pk,
                 )
                 _save_employee_audit(request.user, "deleted", employee, ("record",))
-                employee.delete()
-        except ProtectedError:
+                delete_purchasing_record_graph(
+                    employee,
+                    preserve_shared_payroll_for_employee_id=employee.pk,
+                )
+        except IntegrityError:
             return Response(
                 {
                     "detail": (
-                        "This employee has protected attendance, payroll, request, or "
-                        "assignment history and cannot be deleted. Deactivate the "
-                        "employee record instead to preserve that history."
+                        "The employee and linked records could not be safely deleted. "
+                        "No records were removed."
                     )
                 },
                 status=status.HTTP_409_CONFLICT,

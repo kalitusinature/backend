@@ -555,7 +555,7 @@ def _preserve_finance_account_configuration(account):
         )
 
 
-def _finance_deletion_graph(record):
+def _finance_deletion_graph(record, preserve_shared_payroll_for_employee_id=None):
     pending = [record]
     collected = {}
     seen = set()
@@ -595,7 +595,14 @@ def _finance_deletion_graph(record):
         if isinstance(instance, JournalLine):
             pending.append(instance.entry)
         if isinstance(instance, PayrollLine):
-            pending.append(instance.payroll)
+            has_other_payroll_lines = (
+                preserve_shared_payroll_for_employee_id is not None
+                and instance.payroll.lines.exclude(
+                    employee_id=preserve_shared_payroll_for_employee_id
+                ).exists()
+            )
+            if not has_other_payroll_lines:
+                pending.append(instance.payroll)
         if isinstance(instance, EmployeeRequestDisbursement):
             pending.append(instance.request)
         if isinstance(instance, EmployeeAdvanceRepayment):
@@ -671,6 +678,25 @@ def _defer_finance_delete_constraints():
             )
 
 
+def delete_purchasing_record_graph(
+    record, preserve_shared_payroll_for_employee_id=None
+):
+    with transaction.atomic():
+        _defer_finance_delete_constraints()
+        graph = _finance_deletion_graph(
+            record,
+            preserve_shared_payroll_for_employee_id=(
+                preserve_shared_payroll_for_employee_id
+            ),
+        )
+        return sum(
+            model._base_manager.filter(pk__in=ids)._raw_delete(
+                using=connection.alias
+            )
+            for model, ids in graph.items()
+        )
+
+
 class FinanceRecordDelete(FinanceAPIView):
     permission_classes = (PurchasingSuperuserPermission,)
 
@@ -685,18 +711,10 @@ class FinanceRecordDelete(FinanceAPIView):
 
         try:
             with transaction.atomic():
-                _defer_finance_delete_constraints()
                 record = model._base_manager.select_for_update().filter(pk=pk).first()
                 if not record:
                     raise ValidationError({"detail": "Finance record not found."})
-                graph = _finance_deletion_graph(record)
-                deleted_by_model = {}
-                for related_model, ids in graph.items():
-                    deleted_by_model[related_model] = (
-                        related_model._base_manager.filter(pk__in=ids)._raw_delete(
-                            using=connection.alias
-                        )
-                    )
+                deleted_count = delete_purchasing_record_graph(record)
         except IntegrityError as error:
             raise ValidationError(
                 {
@@ -707,7 +725,6 @@ class FinanceRecordDelete(FinanceAPIView):
                 }
             ) from error
 
-        deleted_count = sum(deleted_by_model.values())
         return Response(
             {
                 "deleted": deleted_count,
