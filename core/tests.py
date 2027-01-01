@@ -2972,11 +2972,17 @@ class StaffApiTests(TestCase):
         self.assertEqual(duplicate_role.status_code, 400)
         custom_role_pages = self.client.put(
             f"/api/v1/staff/account-roles/{created_role.data['id']}/page-access/",
-            {"pages": ["customers"]},
+            {"pages": ["customers", "employee-self-service"]},
             format="json",
         )
         self.assertEqual(custom_role_pages.status_code, 200)
         self.assertEqual(custom_role_pages.data["pages"], ["customers"])
+        unsupported_role_page = self.client.put(
+            f"/api/v1/staff/account-roles/{created_role.data['id']}/page-access/",
+            {"pages": ["unsupported-page"]},
+            format="json",
+        )
+        self.assertEqual(unsupported_role_page.status_code, 400)
         updated = self.client.put(
             f"/api/v1/staff/account-roles/{role.pk}/page-access/",
             {"pages": ["products"]},

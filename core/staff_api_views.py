@@ -64,6 +64,7 @@ from .order_inventory import deduct_order_inventory_once
 from .page_access import (
     PAGE_ACCESS_IDS,
     PAGE_ACCESS_OPTIONS,
+    LEGACY_ROLE_PAGE_IDS,
     SUPERUSER_ONLY_PAGE_IDS,
     effective_page_access,
     page_access_for_request,
@@ -670,13 +671,12 @@ class StaffRolePageAccess(StaffApiMixin, APIView):
             raise ValidationError({"pages": "Provide a list of page identifiers."})
         if len(page_ids) != len(set(page_ids)):
             raise ValidationError({"pages": "Page identifiers must be unique."})
-        invalid_pages = sorted(
-            set(page_ids) - (PAGE_ACCESS_IDS - SUPERUSER_ONLY_PAGE_IDS)
-        )
+        allowed_pages = PAGE_ACCESS_IDS - SUPERUSER_ONLY_PAGE_IDS
+        invalid_pages = sorted(set(page_ids) - allowed_pages - LEGACY_ROLE_PAGE_IDS)
         if invalid_pages:
             raise ValidationError({"pages": "One or more pages are not supported."})
 
-        pages = sorted(page_ids)
+        pages = sorted(set(page_ids) & allowed_pages)
         with transaction.atomic():
             old_pages = sorted(
                 StaffRolePageGrant.objects.filter(group=role).values_list(

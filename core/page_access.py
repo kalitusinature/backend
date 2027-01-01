@@ -29,6 +29,7 @@ PAGE_ACCESS_OPTIONS = (
     {"id": "settings", "label": "Settings"},
 )
 SUPERUSER_ONLY_PAGE_IDS = frozenset({"data"})
+LEGACY_ROLE_PAGE_IDS = frozenset({"employee-self-service"})
 PAGE_ACCESS_IDS = frozenset(
     option["id"] for option in PAGE_ACCESS_OPTIONS
 ) | SUPERUSER_ONLY_PAGE_IDS
