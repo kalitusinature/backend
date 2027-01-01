@@ -2908,6 +2908,47 @@ class StaffManagementFoundationApiTests(TestCase):
         self.assertEqual(legacy_create.status_code, 405)
         self.assertEqual(StaffManagementAuditLog.objects.count(), 4)
 
+    def test_employee_profile_photo_upload_is_returned_in_register(self):
+        image = SimpleUploadedFile(
+            "employee.png",
+            b"employee-image-data",
+            content_type="image/png",
+        )
+        photo_url = "https://res.cloudinary.com/test/image/upload/employee.png"
+        with patch(
+            "purchasing.staff_management._upload_cloudinary_image",
+            return_value={
+                "secure_url": photo_url,
+                "public_id": "kalitusi/employee_profiles/test-image",
+            },
+        ) as upload_image:
+            response = self.client.post(
+                "/api/v1/staff/purchasing/staff-management/employees/",
+                {
+                    "first_name": "Photo",
+                    "last_name": "Employee",
+                    "employee_number": "KAL-EMP-PHOTO-001",
+                    "scheduled_weekdays": "[0,1,2,3,4]",
+                    "is_active": "true",
+                    "image_file": image,
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        upload_image.assert_called_once()
+        employee = FinanceEmployee.objects.get(
+            employee_number="KAL-EMP-PHOTO-001"
+        )
+        self.assertEqual(employee.profile_photo_url, photo_url)
+        self.assertEqual(response.data["profile_photo_url"], photo_url)
+
+        listed = self.client.get(
+            "/api/v1/staff/purchasing/staff-management/employees/"
+        )
+        self.assertEqual(listed.status_code, 200, listed.data)
+        self.assertEqual(listed.data[0]["profile_photo_url"], photo_url)
+
     def test_only_superusers_can_delete_employee_records_and_linked_history(self):
         employee = FinanceEmployee.objects.create(
             name="Delete Candidate",

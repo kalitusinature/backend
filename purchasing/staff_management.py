@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal, InvalidOperation
 
 from django.core.validators import URLValidator, validate_email
@@ -12,12 +13,18 @@ from django.utils.text import slugify
 from core.authentication import StaffTokenAuthentication
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import StaffProfile
 from core.page_access import page_access_for_request, user_has_page_access
+from core.staff_api_serializers import (
+    ImageFileField,
+    _new_image_public_id,
+    _upload_cloudinary_image,
+)
 from .finance import delete_purchasing_record_graph
 from .models import (
     FinanceDepartment,
@@ -49,6 +56,7 @@ class StaffManagementPermission(BasePermission):
 class StaffManagementAPIView(APIView):
     authentication_classes = (StaffTokenAuthentication,)
     permission_classes = (StaffManagementPermission,)
+    parser_classes = (JSONParser, FormParser, MultiPartParser)
 
 
 def _text(data, field, current="", maximum=None):
@@ -260,6 +268,13 @@ def _employee_values(data, current=None, allow_user_link=False):
         "scheduled_weekdays",
         current.scheduled_weekdays if current else [],
     )
+    if isinstance(weekdays_raw, str):
+        try:
+            weekdays_raw = json.loads(weekdays_raw)
+        except json.JSONDecodeError:
+            raise ValidationError(
+                {"scheduled_weekdays": "Choose the employee's scheduled weekdays."}
+            )
     if not isinstance(weekdays_raw, list):
         raise ValidationError({"scheduled_weekdays": "Choose the employee's scheduled weekdays."})
     weekdays = []
@@ -330,6 +345,13 @@ def _employee_values(data, current=None, allow_user_link=False):
         if probation_months < 0 or probation_months > 120:
             raise ValidationError({"probation_months": "Enter a value between 0 and 120."})
 
+    is_active = data.get("is_active", current.is_active if current else True)
+    if isinstance(is_active, str):
+        if is_active.lower() == "true":
+            is_active = True
+        elif is_active.lower() == "false":
+            is_active = False
+
     values = {
         "name": name,
         "first_name": first_name,
@@ -367,7 +389,7 @@ def _employee_values(data, current=None, allow_user_link=False):
         "bank_account_number": _text(data, "bank_account_number", current.bank_account_number if current else "", 80),
         "mobile_money_provider": _text(data, "mobile_money_provider", current.mobile_money_provider if current else "", 80),
         "mobile_money_number": _text(data, "mobile_money_number", current.mobile_money_number if current else "", 40),
-        "is_active": data.get("is_active", current.is_active if current else True),
+        "is_active": is_active,
     }
     if not isinstance(values["is_active"], bool):
         raise ValidationError({"is_active": "Choose an active or inactive status."})
@@ -400,6 +422,18 @@ def _employee_values(data, current=None, allow_user_link=False):
             raise ValidationError({"user_id": "Choose an active staff login account."})
     values["user"] = linked_user
     return values
+
+
+def _uploaded_employee_profile_photo(request):
+    image = request.FILES.get("image_file")
+    if not image:
+        return None
+    image = ImageFileField().run_validation(image)
+    upload = _upload_cloudinary_image(
+        image,
+        _new_image_public_id("employee_profiles"),
+    )
+    return upload["secure_url"]
 
 
 def _save_employee_audit(actor, action, employee, changed_fields):
@@ -676,6 +710,9 @@ class StaffEmployees(StaffManagementAPIView):
         values = _employee_values(request.data, allow_user_link=request.user.is_superuser)
         if FinanceEmployee.objects.filter(employee_number=values["employee_number"]).exists():
             raise ValidationError({"employee_number": "This employee number is already in use."})
+        profile_photo_url = _uploaded_employee_profile_photo(request)
+        if profile_photo_url:
+            values["profile_photo_url"] = profile_photo_url
         try:
             employee = FinanceEmployee.objects.create(**values)
         except IntegrityError:
@@ -753,6 +790,9 @@ class StaffEmployeeDetail(StaffManagementAPIView):
             employee_number=values["employee_number"],
         ).exclude(pk=employee.pk).exists():
             raise ValidationError({"employee_number": "This employee number is already in use."})
+        profile_photo_url = _uploaded_employee_profile_photo(request)
+        if profile_photo_url:
+            values["profile_photo_url"] = profile_photo_url
         changed_fields = [
             field
             for field, value in values.items()
