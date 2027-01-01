@@ -105,6 +105,7 @@ from .staff_api_serializers import (
     StaffPushSubscriptionDeleteSerializer,
     StaffPushSubscriptionSerializer,
     StaffProductSerializer,
+    StaffRoleCreateSerializer,
     ResortConfigurationSerializer,
     StaffPasswordResetConfirmSerializer,
     StaffPasswordResetRequestSerializer,
@@ -415,7 +416,7 @@ class StaffAccountListCreate(StaffApiMixin, APIView):
         serializer.is_valid(raise_exception=True)
         validated_data = dict(serializer.validated_data)
         role_names = validated_data.pop("roles", [])
-        temporary_password = get_random_string(24)
+        temporary_password = get_random_string(8)
         user = User._default_manager.create_user(
             password=temporary_password,
             is_staff=True,
@@ -546,7 +547,7 @@ class StaffAccountPasswordReset(StaffApiMixin, APIView):
         if user.pk == request.user.pk:
             raise PermissionDenied("Use Change password for your own account.")
 
-        temporary_password = get_random_string(24)
+        temporary_password = get_random_string(8)
         user.set_password(temporary_password)
         user.save(update_fields=("password",))
 
@@ -588,6 +589,30 @@ class StaffAccountRoles(StaffApiMixin, APIView):
                 }
                 for role in roles
             ]
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = StaffRoleCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        role = Group.objects.create(name=serializer.validated_data["name"])
+        record_settings_change(
+            request.user,
+            "role_page_access",
+            "auth.Group",
+            role.pk,
+            {"created": {"old": None, "new": {"name": role.name}}},
+            source="role_create",
+        )
+        return Response(
+            {
+                "id": role.pk,
+                "name": role.name,
+                "user_count": 0,
+                "permission_count": 0,
+                "pages": [],
+            },
+            status=status.HTTP_201_CREATED,
         )
 
 

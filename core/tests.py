@@ -2955,6 +2955,27 @@ class StaffApiTests(TestCase):
         self.client.force_authenticate(role_admin)
         matrix = self.client.get("/api/v1/staff/account-roles/page-access/")
         self.assertEqual(matrix.status_code, 200)
+        created_role = self.client.post(
+            "/api/v1/staff/account-roles/",
+            {"name": " Receptionist "},
+            format="json",
+        )
+        self.assertEqual(created_role.status_code, 201)
+        self.assertEqual(created_role.data["name"], "Receptionist")
+        self.assertEqual(created_role.data["pages"], [])
+        duplicate_role = self.client.post(
+            "/api/v1/staff/account-roles/",
+            {"name": "receptionist"},
+            format="json",
+        )
+        self.assertEqual(duplicate_role.status_code, 400)
+        custom_role_pages = self.client.put(
+            f"/api/v1/staff/account-roles/{created_role.data['id']}/page-access/",
+            {"pages": ["customers"]},
+            format="json",
+        )
+        self.assertEqual(custom_role_pages.status_code, 200)
+        self.assertEqual(custom_role_pages.data["pages"], ["customers"])
         updated = self.client.put(
             f"/api/v1/staff/account-roles/{role.pk}/page-access/",
             {"pages": ["products"]},
@@ -3830,6 +3851,7 @@ class StaffApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         staff_data = response.data["staff"]
         temporary_password = response.data["temporary_password"]
+        self.assertEqual(len(temporary_password), 8)
         self.assertEqual(staff_data["username"], "new-server")
         self.assertTrue(staff_data["must_change_password"])
         self.assertFalse(staff_data["is_superuser"])
@@ -3897,6 +3919,7 @@ class StaffApiTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["temporary_password"]), 8)
         self.assertTrue(response.data["staff"]["must_change_password"])
         self.assertFalse(Token.objects.filter(user=staff).exists())
         self.assertEqual(staff_client.get("/api/v1/staff/dashboard/").status_code, 401)

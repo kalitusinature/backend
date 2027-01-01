@@ -218,12 +218,20 @@
             .cj-home-reviews-heading h2{margin:8px 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:clamp(28px,4vw,40px);line-height:1.15}
             .cj-home-reviews-heading p{margin:0;color:#6d7f74;font-size:15px;line-height:1.65}
             .cj-home-reviews-summary{margin:11px 0 0;color:#a86f25;font-size:13px;font-weight:750}
-            .cj-home-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
-            .cj-home-review-card{display:flex;min-width:0;min-height:220px;flex-direction:column;padding:22px;border:1px solid #e1e9e3;border-radius:16px;background:#fff;box-shadow:0 10px 28px rgba(32,59,48,.06)}
-            .cj-home-review-target-image{width:100%;aspect-ratio:16/9;margin-bottom:16px;border-radius:10px;object-fit:cover;background:#edf2ee}
-            .cj-home-review-stars{color:#d88b31;font-size:17px;letter-spacing:2px}
-            .cj-home-review-quote{flex:1;margin:15px 0 22px;color:#40584a;font-size:14px;line-height:1.7;overflow-wrap:anywhere;white-space:pre-line}
-            .cj-home-review-person{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:13px;border-top:1px solid #edf1ee}
+            .cj-home-review-carousel-shell{display:grid;grid-template-columns:clamp(36px,5vw,52px) minmax(0,1fr) clamp(36px,5vw,52px);align-items:center;gap:clamp(8px,2vw,18px);width:min(1040px,100%);margin:0 auto}
+            .cj-home-review-carousel-shell[hidden]{display:none}
+            .cj-home-review-carousel{min-width:0;overflow:hidden}
+            .cj-home-review-grid{display:flex;transition:transform .45s ease}
+            .cj-home-review-card{position:relative;display:flex;box-sizing:border-box;flex:0 0 100%;min-width:0;min-height:280px;flex-direction:column;justify-content:center;padding:clamp(30px,5vw,54px);border:1px solid #e1e9e3;border-radius:20px;background:linear-gradient(140deg,#fff 0%,#f7faf7 100%);box-shadow:0 14px 34px rgba(32,59,48,.09)}
+            .cj-home-review-card.has-target-image{display:grid;grid-template-columns:minmax(0,1fr) clamp(72px,12vw,116px);grid-template-rows:auto 1fr auto;column-gap:clamp(14px,3vw,30px);justify-content:stretch}
+            .cj-home-review-target-image{width:100%;max-width:116px;aspect-ratio:1;margin:0;border-radius:12px;object-fit:cover;background:#edf2ee}
+            .cj-home-review-card.has-target-image .cj-home-review-target-image{grid-column:2;grid-row:1/3;align-self:center;justify-self:end}
+            .cj-home-review-stars{color:#d88b31;font-size:20px;letter-spacing:3px;text-align:center}
+            .cj-home-review-quote{width:min(720px,100%);margin:20px auto 30px;color:#354f40;font-family:Georgia,'Times New Roman',serif;font-size:clamp(21px,3vw,30px);line-height:1.5;text-align:center;overflow-wrap:anywhere;white-space:pre-line}
+            .cj-home-review-person{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:17px;border-top:1px solid #e7eee8}
+            .cj-home-review-card.has-target-image .cj-home-review-stars{grid-column:1;grid-row:1;text-align:left}
+            .cj-home-review-card.has-target-image .cj-home-review-quote{grid-column:1;grid-row:2;width:100%;margin:16px 0 24px;font-size:clamp(19px,2.5vw,26px);text-align:left}
+            .cj-home-review-card.has-target-image .cj-home-review-person{grid-column:1/-1;grid-row:3}
             .cj-home-review-person-details{display:flex;min-width:0;align-items:center;gap:9px}
             .cj-home-review-avatar{display:grid;width:36px;height:36px;flex:0 0 36px;place-items:center;overflow:hidden;border-radius:50%;background:#e8f1ea;color:#47745a;font-size:12px;font-weight:800}
             .cj-home-review-avatar img{width:100%;height:100%;object-fit:cover}
@@ -231,8 +239,13 @@
             .cj-home-review-person time{display:block;margin-top:3px;color:#87968c;font-size:11px}
             .cj-home-review-tag{flex:0 0 auto;padding:6px 9px;border-radius:20px;background:#edf5ef;color:#47745a;font-size:10px;font-weight:750;text-transform:capitalize}
             .cj-home-reviews-status{min-height:20px;margin:12px 0 0;color:#78877d;font-size:12px;text-align:center}
-            @media(max-width:760px){.cj-home-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cj-home-review-card{min-height:200px;padding:17px}}
-            @media(max-width:520px){.cj-home-reviews-inner{width:calc(100% - 24px)}.cj-home-review-grid{grid-template-columns:1fr}.cj-home-review-card{min-height:0}.cj-home-review-quote{margin:12px 0 17px}}
+            .cj-home-review-arrow{display:grid;width:clamp(36px,5vw,52px);height:clamp(36px,5vw,52px);place-items:center;padding:0;border:1px solid #dfe7e2;border-radius:50%;background:#fff;color:#355f42;font:700 29px/1 Arial,Helvetica,sans-serif;cursor:pointer;box-shadow:0 5px 16px rgba(32,59,48,.08)}
+            .cj-home-review-arrow:hover{border-color:#548267;background:#f3f7f4}
+            .cj-home-review-arrow:focus-visible{outline:2px solid #548267;outline-offset:3px}
+            .cj-home-review-arrow svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+            .cj-home-review-arrow[hidden]{display:none}
+            @media(max-width:520px){.cj-home-reviews-inner{width:calc(100% - 24px)}.cj-home-review-card{min-height:260px;padding:28px 20px}.cj-home-review-card.has-target-image{grid-template-columns:minmax(0,1fr) 56px;column-gap:12px;padding:24px 16px}.cj-home-review-card.has-target-image .cj-home-review-target-image{width:56px}.cj-home-review-card.has-target-image .cj-home-review-quote{font-size:18px}.cj-home-review-quote{margin:18px auto 24px;font-size:21px}}
+            @media(prefers-reduced-motion:reduce){.cj-home-review-grid{transition:none}}
         </style>
         <div class="cj-home-reviews-inner">
             <header class="cj-home-reviews-heading">
@@ -241,21 +254,114 @@
                 <p>Real words from guests who have stayed in our cottages and enjoyed our food.</p>
                 <p class="cj-home-reviews-summary" id="cjHomeReviewsSummary" role="status">Loading published review rating…</p>
             </header>
-            <div class="cj-home-review-grid" id="cjHomeReviewGrid" aria-live="polite"></div>
+            <div class="cj-home-review-carousel-shell" id="cjHomeReviewCarouselShell" hidden="hidden">
+                <button class="cj-home-review-arrow" id="cjHomeReviewPrevious" type="button" aria-label="Show previous review">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                </button>
+                <div class="cj-home-review-carousel" id="cjHomeReviewCarousel" role="region" aria-label="Guest reviews" aria-roledescription="carousel">
+                    <div class="cj-home-review-grid" id="cjHomeReviewGrid" aria-live="off"></div>
+                </div>
+                <button class="cj-home-review-arrow" id="cjHomeReviewNext" type="button" aria-label="Show next review">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+            </div>
             <p class="cj-home-reviews-status" id="cjHomeReviewsStatus" role="status">Loading recent reviews…</p>
         </div>
         <script>
             (function(){
                 var grid=document.getElementById('cjHomeReviewGrid');
+                var carouselShell=document.getElementById('cjHomeReviewCarouselShell');
+                var carousel=document.getElementById('cjHomeReviewCarousel');
+                var previousButton=document.getElementById('cjHomeReviewPrevious');
+                var nextButton=document.getElementById('cjHomeReviewNext');
                 var status=document.getElementById('cjHomeReviewsStatus');
                 var summary=document.getElementById('cjHomeReviewsSummary');
-                if(!grid||!status||!summary)return;
+                if(!grid||!carouselShell||!carousel||!previousButton||!nextButton||!status||!summary)return;
+                var carouselTimer=null;
+                var carouselMoving=false;
+                var carouselTransitionId=0;
+                var prefersReducedMotion=window.matchMedia&amp;&amp;window.matchMedia('(prefers-reduced-motion: reduce)').matches;
                 var apiBase=(window.CJ_API_BASE_URL||'https://api.kalitusi.com/api/v1').replace(/\/+$/,'');
+                function resetCarousel(){
+                    grid.style.transition='none';
+                    grid.style.transform='translateX(0)';
+                    grid.offsetWidth;
+                    grid.style.removeProperty('transition');
+                }
+                function slideReviews(direction){
+                    if(carouselMoving||grid.children.length&lt;=1)return;
+                    carouselMoving=true;
+                    var first=grid.firstElementChild;
+                    var second=first.nextElementSibling;
+                    var distance=second.getBoundingClientRect().left-first.getBoundingClientRect().left;
+                    if(direction&lt;0){
+                        grid.style.transition='none';
+                        grid.insertBefore(grid.lastElementChild,first);
+                        grid.style.transform='translateX(-'+distance+'px)';
+                        grid.offsetWidth;
+                    }
+                    if(prefersReducedMotion){
+                        if(direction>0)grid.appendChild(grid.firstElementChild);
+                        resetCarousel();
+                        carouselMoving=false;
+                        return;
+                    }
+                    var transitionId=++carouselTransitionId;
+                    grid.style.transition='transform .45s ease';
+                    grid.style.transform=direction>0?'translateX(-'+distance+'px)':'translateX(0)';
+                    grid.addEventListener('transitionend',function(){
+                        if(transitionId!==carouselTransitionId)return;
+                        if(direction>0)grid.appendChild(grid.firstElementChild);
+                        resetCarousel();
+                        carouselMoving=false;
+                    },{once:true});
+                }
+                function stopCarousel(){
+                    if(carouselTimer){
+                        window.clearInterval(carouselTimer);
+                        carouselTimer=null;
+                    }
+                }
+                function hasKeyboardFocus(){
+                    var activeElement=document.activeElement;
+                    return carouselShell.contains(activeElement)&amp;&amp;activeElement.matches(':focus-visible');
+                }
+                function startCarousel(){
+                    stopCarousel();
+                    if(prefersReducedMotion||grid.children.length&lt;=1||hasKeyboardFocus())return;
+                    carouselTimer=window.setInterval(function(){slideReviews(1);},5000);
+                }
+                function refreshCarousel(){
+                    carouselTransitionId++;
+                    carouselMoving=false;
+                    resetCarousel();
+                    carouselShell.hidden=grid.children.length===0;
+                    previousButton.hidden=grid.children.length&lt;=1;
+                    nextButton.hidden=grid.children.length&lt;=1;
+                    startCarousel();
+                }
+                previousButton.addEventListener('click',function(){
+                    slideReviews(-1);
+                    startCarousel();
+                });
+                nextButton.addEventListener('click',function(){
+                    slideReviews(1);
+                    startCarousel();
+                });
+                carouselShell.addEventListener('focusin',function(){
+                    if(hasKeyboardFocus())stopCarousel();
+                    else startCarousel();
+                });
+                carouselShell.addEventListener('focusout',function(event){
+                    if(!carouselShell.contains(event.relatedTarget))startCarousel();
+                });
+                window.addEventListener('resize',refreshCarousel);
                 function makeReviewCard(review){
                     var article=document.createElement('article');
                     article.className='cj-home-review-card';
                     if(typeof review.target_image_url==='string'){
                         if(review.target_image_url){
+                            article.classList.add('has-target-image');
                             var targetImage=document.createElement('img');
                             targetImage.className='cj-home-review-target-image';
                             targetImage.src=review.target_image_url;
@@ -330,6 +436,7 @@
                             grid.appendChild(makeReviewCard(review));
                         });
                         status.textContent=grid.children.length?'':'Guest reviews will appear here after our first verified reviews.';
+                        refreshCarousel();
                     })
                     .catch(function(){
                         grid.replaceChildren();

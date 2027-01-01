@@ -299,6 +299,16 @@ class StaffStatusSerializer(serializers.Serializer):
         return value
 
 
+class StaffRoleCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150)
+
+    def validate_name(self, value):
+        value = value.strip()
+        if Group.objects.filter(name__iexact=value).exists():
+            raise serializers.ValidationError("A role with this name already exists.")
+        return value
+
+
 class ResortConfigurationSerializer(serializers.ModelSerializer):
     image_file = ImageFileField(required=False, write_only=True)
     remove_logo = serializers.BooleanField(required=False, write_only=True)
